@@ -1,0 +1,45 @@
+# docker compose up --build
+#
+# Pick the torch build with TORCH_EXTRA (cpu | cu130 | rocm), e.g.
+#   TORCH_EXTRA=rocm docker compose up --build
+# and uncomment the matching GPU block below.
+services:
+  api:
+    build:
+      context: .
+      args:
+        TORCH_EXTRA: ${TORCH_EXTRA:-cpu}
+    image: images-api:${TORCH_EXTRA:-cpu}
+    ports:
+      - "8000:8000"
+    volumes:
+      # Real config with your hf_token (gitignored). Remove this line to run on config.example.yaml.
+      - ./config.yaml:/app/config.yaml:ro
+      # Model weights survive container recreation.
+      - hf-cache:/data/hf
+    environment:
+      # Alternative to hf_token in config.yaml.
+      HF_TOKEN: ${HF_TOKEN:-}
+    restart: unless-stopped
+
+    # NVIDIA (TORCH_EXTRA=cu130): needs the NVIDIA Container Toolkit on the host.
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+    # AMD ROCm (TORCH_EXTRA=rocm, Linux host with the amdgpu driver, e.g. RX 7900 XTX):
+    # devices:
+    #   - /dev/kfd
+    #   - /dev/dri
+    # group_add:
+    #   - video
+    #   - render
+    # security_opt:
+    #   - seccomp:unconfined
+
+volumes:
+  hf-cache:

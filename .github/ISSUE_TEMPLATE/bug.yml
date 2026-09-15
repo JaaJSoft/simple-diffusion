@@ -1,0 +1,41 @@
+name: Bug
+description: Something behaves differently from what it should
+type: Bug
+title: "Module: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Replace `Module` in the title with the main module affected, capitalized:
+        `Config`, `Schemas`, `Registry`, `Images`, `Routes`, `Errors`, `Main`,
+        or `Build` for tooling, Docker and CI.
+        Then add the matching `module:*` label, plus one per secondary module.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happens
+      description: The observed behavior, and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. config.yaml entry: ...
+        2. curl http://127.0.0.1:8000/v1/images/... -d '...'
+        3. The response is ... instead of ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: >
+        Anything that narrows it down: model and pipeline involved, torch extra
+        (cpu / cu130 / rocm), OS, stack trace, whether it depends on the client SDK.
+    validations:
+      required: false

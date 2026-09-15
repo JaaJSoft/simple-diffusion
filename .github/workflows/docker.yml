@@ -1,0 +1,119 @@
+name: Docker
+
+# Only paths that end up in the image (see .dockerignore) or drive the build
+# trigger a run. Tag pushes ignore path filters, so releases always build.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - '**'
+      - '!**.md'
+      - '!docs/**'
+      - '!LICENSE'
+      - '!.github/**'
+      - '.github/workflows/docker.yml'
+      - '!.claude/**'
+      - '!.gitignore'
+      - '!tests/**'
+  pull_request:
+    paths:
+      - '**'
+      - '!**.md'
+      - '!docs/**'
+      - '!LICENSE'
+      - '!.github/**'
+      - '.github/workflows/docker.yml'
+      - '!.claude/**'
+      - '!.gitignore'
+      - '!tests/**'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  SHOULD_PUSH: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+
+jobs:
+  build:
+    name: Build and smoke test (cpu)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Compute the image name
+        id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Extract metadata (tags, labels)
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.image.outputs.name }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=
+
+      # The CPU build is the one CI can run; the cu130 / rocm images are built
+      # the same way with --build-arg TORCH_EXTRA=... on a machine that has
+      # the GPU to smoke-test them.
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
+          load: true
+          tags: images-api:ci
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            TORCH_EXTRA=cpu
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # /v1/models needs no weights: it proves the venv, the config and the
+      # app import all work inside the image without downloading a model.
+      - name: Run image and smoke test /v1/models
+        run: |
+          docker run -d --name images-api-smoke -p 8000:8000 images-api:ci
+          trap 'echo "--- container logs ---"; docker logs images-api-smoke 2>&1 || true; docker rm -f images-api-smoke >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 60); do
+            if curl -fsS -o /dev/null http://127.0.0.1:8000/v1/models; then
+              echo "Container ready after ${i}s"
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8000/v1/models | grep -q '"sd-turbo"'
+
+      - name: Log in to GitHub Container Registry
+        if: env.SHOULD_PUSH == 'true'
+        uses: docker/login-action@v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push image
+        if: env.SHOULD_PUSH == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            TORCH_EXTRA=cpu
+          cache-from: type=gha

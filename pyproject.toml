@@ -1,0 +1,76 @@
+[project]
+name = "test-ai"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "diffusers>=0.40.0",
+    "fastapi>=0.141.1",
+    "uvicorn>=0.53.0",
+    "transformers>=5.16.0",
+    "accelerate",
+    "peft>=0.21.0",
+    "pillow>=12.3.0",
+    "python-multipart>=0.0.32",
+    "pyyaml>=6.0.3",
+]
+
+# Pick exactly one torch build: uv sync --extra cpu | --extra cu130 | --extra rocm
+[project.optional-dependencies]
+cpu = [
+    "torch>=2.14.0",
+    "torchvision>=0.29.0",
+]
+cu130 = [
+    "torch>=2.14.0",
+    "torchvision>=0.29.0",
+]
+rocm = [
+    # ROCm wheels only exist for Linux x86_64.
+    "torch>=2.14.0; sys_platform == 'linux'",
+    "torchvision>=0.29.0; sys_platform == 'linux'",
+    "triton-rocm>=3.8.0; sys_platform == 'linux'",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1",
+    "pytest>=9.1.1",
+]
+
+[tool.uv]
+conflicts = [
+    [
+        { extra = "cpu" },
+        { extra = "cu130" },
+        { extra = "rocm" },
+    ],
+]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu130", extra = "cu130" },
+    { index = "pytorch-rocm", extra = "rocm" },
+]
+torchvision = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu130", extra = "cu130" },
+    { index = "pytorch-rocm", extra = "rocm" },
+]
+# torch+rocm needs triton-rocm from the same index; explicit indexes are not searched for transitive deps.
+triton-rocm = { index = "pytorch-rocm", extra = "rocm" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-rocm"
+url = "https://download.pytorch.org/whl/rocm7.2"
+explicit = true

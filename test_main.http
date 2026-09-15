@@ -1,0 +1,33 @@
+# Test the Images API endpoints (OpenAI spec)
+
+GET http://127.0.0.1:8000/v1/models
+Accept: application/json
+
+###
+
+POST http://127.0.0.1:8000/v1/images/generations
+Content-Type: application/json
+
+{
+  "prompt": "a red bicycle on a beach, photo",
+  "size": "512x512",
+  "n": 1
+}
+
+###
+
+POST http://127.0.0.1:8000/v1/images/edits
+Content-Type: multipart/form-data; boundary=WebAppBoundary
+
+--WebAppBoundary
+Content-Disposition: form-data; name="prompt"
+
+make the sky purple
+--WebAppBoundary
+Content-Disposition: form-data; name="image"; filename="input.png"
+Content-Type: image/png
+
+< ./input.png
+--WebAppBoundary--
+
+###

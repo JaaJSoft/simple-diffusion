@@ -1,0 +1,70 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+build/
+dist/
+wheels/
+*.egg-info/
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# uv
+.uv/
+
+# Secrets and local config (config.yaml may hold hf_token; config.example.yaml is the tracked template)
+.env
+.env.local
+/config.yaml
+
+# Model weights and generated images
+/models/
+/outputs/
+/hf-cache/
+*.safetensors
+*.ckpt
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Testing
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.tox/
+.nox/
+.hypothesis/
+coverage.xml
+
+# Type checkers
+.mypy_cache/
+.pyre/
+.pytype/
+
+# Agent tooling
+.claude/*
+!.claude/skills/
+.superpowers/
+docs/superpowers/
+
+# Misc
+*.log
+*.bak
+*.tmp
+/NUL

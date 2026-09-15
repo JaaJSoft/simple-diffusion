@@ -1,0 +1,67 @@
+name: Tests
+
+# Docs-only changes (markdown, docs/, issue and PR templates) never reach a
+# test, so they don't trigger the suite. The Docker workflow covers the
+# Dockerfile and .dockerignore.
+on:
+  push:
+    branches: ['*']
+    paths:
+      - '**'
+      - '!**.md'
+      - '!docs/**'
+      - '!LICENSE'
+      - '!.github/**'
+      - '.github/workflows/tests.yml'
+      - '!.claude/**'
+      - '!Dockerfile'
+      - '!.dockerignore'
+      - '!compose.yaml'
+      - '!.gitignore'
+  pull_request:
+    branches: [main]
+    paths:
+      - '**'
+      - '!**.md'
+      - '!docs/**'
+      - '!LICENSE'
+      - '!.github/**'
+      - '.github/workflows/tests.yml'
+      - '!.claude/**'
+      - '!Dockerfile'
+      - '!.dockerignore'
+      - '!compose.yaml'
+      - '!.gitignore'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: pytest (cpu)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.1.0
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.14
+
+      # The suite uses fake pipelines, so the CPU wheels are enough and no
+      # model is downloaded.
+      - name: Install dependencies
+        run: uv sync --frozen --extra cpu
+
+      - name: Run tests
+        run: uv run --frozen --extra cpu pytest -q

@@ -1,0 +1,51 @@
+import pytest
+from pydantic import ValidationError
+
+from app.config import AppConfig, load_config
+
+MINIMAL = "default_model: a\nmodels:\n  a:\n    model: some/repo\n"
+
+
+def test_load_minimal_yaml(tmp_path):
+    p = tmp_path / "c.yaml"
+    p.write_text(MINIMAL)
+    cfg = load_config(p)
+    m = cfg.models["a"]
+    assert cfg.default_model == "a" and m.model == "some/repo"
+    assert m.device == "auto" and m.dtype == "auto" and m.loras == [] and m.defaults == {}
+
+
+def test_env_var_path(tmp_path, monkeypatch):
+    p = tmp_path / "x.yaml"
+    p.write_text(MINIMAL)
+    monkeypatch.setenv("IMAGES_API_CONFIG", str(p))
+    assert load_config().default_model == "a"
+
+
+def test_default_model_must_exist():
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"default_model": "zz", "models": {"a": {"model": "r"}}})
+
+
+def test_lora_and_defaults():
+    cfg = AppConfig.model_validate({
+        "default_model": "a",
+        "models": {"a": {"model": "r", "device": "cuda", "dtype": "bfloat16",
+                         "loras": [{"repo": "x/y", "weight_name": "w.safetensors", "scale": 0.5}],
+                         "defaults": {"num_inference_steps": 4, "guidance_scale": 0.0}}},
+    })
+    assert cfg.models["a"].loras[0].scale == 0.5 and cfg.models["a"].defaults["num_inference_steps"] == 4
+
+
+def test_hf_token_from_yaml_propagates_to_models():
+    cfg = AppConfig.model_validate({
+        "hf_token": "hf_global", "default_model": "a",
+        "models": {"a": {"model": "r"}, "b": {"model": "r2", "hf_token": "hf_b"}},
+    })
+    assert cfg.models["a"].hf_token == "hf_global"
+    assert cfg.models["b"].hf_token == "hf_b"
+
+
+def test_hf_token_absent_is_none():
+    cfg = AppConfig.model_validate({"default_model": "a", "models": {"a": {"model": "r"}}})
+    assert cfg.hf_token is None and cfg.models["a"].hf_token is None

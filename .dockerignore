@@ -1,0 +1,46 @@
+# Git
+.git/
+.gitignore
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+.uv/
+
+# Secrets and local config: the image ships config.example.yaml, mount the real one at runtime
+.env
+.env.local
+config.yaml
+
+# Model weights and generated images
+/models/
+/outputs/
+/hf-cache/
+*.safetensors
+*.ckpt
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+tests/
+
+# Documentation and tooling
+*.md
+docs/
+.github/
+.claude/
+.superpowers/
+test_main.http

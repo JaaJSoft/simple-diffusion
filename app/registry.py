@@ -1,0 +1,144 @@
+"""Lazy loading and caching of diffusers pipelines declared in the config."""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+from typing import Any, Callable, Literal
+
+import torch
+
+from app.config import AppConfig, ModelConfig
+from app.errors import ModelNotFound
+
+log = logging.getLogger(__name__)
+
+Kind = Literal["img2img", "inpaint"]
+
+_DTYPES = {"float32": torch.float32, "float16": torch.float16, "bfloat16": torch.bfloat16}
+
+
+def resolve_device(device: str, cuda_available: bool | None = None) -> str:
+    if cuda_available is None:
+        cuda_available = torch.cuda.is_available()
+    if device == "auto":
+        return "cuda" if cuda_available else "cpu"
+    return device
+
+
+def resolve_dtype(dtype: str, device: str) -> torch.dtype:
+    if dtype == "auto":
+        return torch.float16 if device == "cuda" else torch.float32
+    return _DTYPES[dtype]
+
+
+def resolve_token(configured: str | None) -> str | None:
+    """Token from config.yaml first, env HF_TOKEN otherwise."""
+    return configured or os.environ.get("HF_TOKEN") or None
+
+
+def default_loader(cfg: ModelConfig) -> Any:
+    """Build the text2image pipeline for one config entry (downloads on first use)."""
+    from diffusers import AutoPipelineForText2Image
+
+    token = resolve_token(cfg.hf_token)
+    device = resolve_device(cfg.device)
+    dtype = resolve_dtype(cfg.dtype, device)
+    log.info("Loading %s on %s (%s)", cfg.model, device, dtype)
+    pipe = AutoPipelineForText2Image.from_pretrained(cfg.model, torch_dtype=dtype, token=token)
+
+    names, scales = [], []
+    for i, lora in enumerate(cfg.loras):
+        name = f"lora_{i}"
+        kwargs: dict[str, Any] = {"adapter_name": name, "token": token}
+        if lora.weight_name:
+            kwargs["weight_name"] = lora.weight_name
+        log.info("Loading LoRA %s (scale %s)", lora.repo, lora.scale)
+        pipe.load_lora_weights(lora.repo, **kwargs)
+        names.append(name)
+        scales.append(lora.scale)
+    if names:
+        pipe.set_adapters(names, adapter_weights=scales)
+
+    if cfg.enable_cpu_offload and device == "cuda":
+        pipe.enable_model_cpu_offload()
+    else:
+        pipe.to(device)
+    return pipe
+
+
+def default_deriver(kind: Kind, pipe: Any) -> Any:
+    """Derive an img2img / inpaint pipeline sharing the weights of a text2image one."""
+    from diffusers import AutoPipelineForImage2Image, AutoPipelineForInpainting
+
+    cls = AutoPipelineForImage2Image if kind == "img2img" else AutoPipelineForInpainting
+    return cls.from_pipe(pipe)
+
+
+class ModelRegistry:
+    def __init__(
+        self,
+        config: AppConfig,
+        loader: Callable[[ModelConfig], Any] = default_loader,
+        deriver: Callable[[Kind, Any], Any] = default_deriver,
+    ):
+        self._config = config
+        self._loader = loader
+        self._deriver = deriver
+        self._pipes: dict[tuple[str, str], Any] = {}
+        self._load_lock = threading.Lock()
+        self.created = int(time.time())
+        # Serialises pipeline calls: concurrent requests queue instead of competing for RAM/VRAM.
+        self.lock = threading.Lock()
+
+    def names(self) -> list[str]:
+        return list(self._config.models)
+
+    def resolve_name(self, name: str | None) -> str:
+        name = name or self._config.default_model
+        if name not in self._config.models:
+            raise ModelNotFound(name)
+        return name
+
+    def config(self, name: str) -> ModelConfig:
+        return self._config.models[self.resolve_name(name)]
+
+    def is_loaded(self, name: str) -> bool:
+        return (self.resolve_name(name), "text2image") in self._pipes
+
+    def describe(self, name: str) -> dict[str, Any]:
+        name = self.resolve_name(name)
+        cfg = self._config.models[name]
+        device = resolve_device(cfg.device)
+        return {
+            "id": name,
+            "created": self.created,
+            "repo": cfg.model,
+            "device": device,
+            "dtype": str(resolve_dtype(cfg.dtype, device)).removeprefix("torch."),
+            "loaded": self.is_loaded(name),
+        }
+
+    def text2image(self, name: str) -> Any:
+        name = self.resolve_name(name)
+        with self._load_lock:
+            key = (name, "text2image")
+            if key not in self._pipes:
+                self._pipes[key] = self._loader(self._config.models[name])
+            return self._pipes[key]
+
+    def _derived(self, name: str, kind: Kind) -> Any:
+        base = self.text2image(name)
+        with self._load_lock:
+            key = (name, kind)
+            if key not in self._pipes:
+                self._pipes[key] = self._deriver(kind, base)
+            return self._pipes[key]
+
+    def img2img(self, name: str) -> Any:
+        return self._derived(name, "img2img")
+
+    def inpaint(self, name: str) -> Any:
+        return self._derived(name, "inpaint")
