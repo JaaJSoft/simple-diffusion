@@ -46,6 +46,8 @@ class AppConfig(BaseModel):
 
 def load_config(path: str | os.PathLike | None = None) -> AppConfig:
     path = path or os.environ.get("IMAGES_API_CONFIG", "config.yaml")
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"{path} not found: copy config.example.yaml to config.yaml or set IMAGES_API_CONFIG")
     with open(path, encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
     return AppConfig.model_validate(data)

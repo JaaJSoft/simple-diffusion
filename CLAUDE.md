@@ -35,7 +35,8 @@ One generation runs at a time (`ModelRegistry.lock`); requests queue, none is re
 | `images` | `app/images.py` | `ImageService`: request -> pipeline kwargs -> base64 PNG; mask conversion; drops `defaults` the pipeline does not accept |
 | `routes` | `app/routes.py` | FastAPI router; `edits` parses the multipart form by hand (`image` and `image[]`) |
 | `errors` | `app/errors.py` | `ApiError` / `ModelNotFound` rendered as OpenAI error bodies |
-| `main` | `main.py` | `create_app(config, registry)` factory and exception handlers |
+| `factory` | `app/factory.py` | `create_app(config, registry)` and the exception handlers; importing it reads nothing |
+| `main` | `main.py` | `app = create_app()` for uvicorn only - importing it reads `config.yaml`, so tests import `app.factory` instead |
 
 Issue titles use the module names capitalized (`Registry: ...`, `Routes: ...`), or `Build` for tooling, Docker and CI.
 
