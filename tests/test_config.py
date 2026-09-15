@@ -49,3 +49,10 @@ def test_hf_token_from_yaml_propagates_to_models():
 def test_hf_token_absent_is_none():
     cfg = AppConfig.model_validate({"default_model": "a", "models": {"a": {"model": "r"}}})
     assert cfg.hf_token is None and cfg.models["a"].hf_token is None
+
+
+def test_missing_config_file_names_the_example(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("IMAGES_API_CONFIG", raising=False)
+    with pytest.raises(FileNotFoundError, match="config.example.yaml"):
+        load_config()

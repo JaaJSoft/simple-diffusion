@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app.registry import ModelRegistry
-from main import create_app
+from app.factory import create_app
 from tests.conftest import fake_deriver
 
 
@@ -117,3 +117,12 @@ def test_edits_invalid_image_400(client):
     c, _ = client
     r = c.post("/v1/images/edits", data={"prompt": "x"}, files={"image": ("a.txt", b"not an image", "text/plain")})
     assert r.status_code == 400 and r.json()["error"]["param"] == "image"
+
+
+def test_create_app_with_explicit_config_needs_no_config_file(tmp_path, monkeypatch, config, loader):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("IMAGES_API_CONFIG", raising=False)
+    assert not (tmp_path / "config.yaml").exists()
+    reg = ModelRegistry(config, loader=loader, deriver=fake_deriver)
+    app = create_app(config, reg)
+    assert TestClient(app).get("/v1/models").status_code == 200
