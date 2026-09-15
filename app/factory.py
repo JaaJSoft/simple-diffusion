@@ -20,7 +20,7 @@ logging.basicConfig(level=logging.INFO)
 def create_app(config: AppConfig | None = None, registry: ModelRegistry | None = None) -> FastAPI:
     config = config or load_config()
     registry = registry or ModelRegistry(config)
-    app = FastAPI(title="Images API", version="0.1.0")
+    app = FastAPI(title="simple-diffusion", version="0.1.0")
     app.state.config = config
     app.state.registry = registry
     app.state.images = ImageService(registry)

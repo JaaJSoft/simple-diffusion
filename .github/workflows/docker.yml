@@ -76,7 +76,7 @@ jobs:
           context: .
           push: false
           load: true
-          tags: images-api:ci
+          tags: simple-diffusion:ci
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             TORCH_EXTRA=cpu
@@ -87,8 +87,8 @@ jobs:
       # app import all work inside the image without downloading a model.
       - name: Run image and smoke test /v1/models
         run: |
-          docker run -d --name images-api-smoke -p 8000:8000 images-api:ci
-          trap 'echo "--- container logs ---"; docker logs images-api-smoke 2>&1 || true; docker rm -f images-api-smoke >/dev/null 2>&1 || true' EXIT
+          docker run -d --name simple-diffusion-smoke -p 8000:8000 simple-diffusion:ci
+          trap 'echo "--- container logs ---"; docker logs simple-diffusion-smoke 2>&1 || true; docker rm -f simple-diffusion-smoke >/dev/null 2>&1 || true' EXIT
           for i in $(seq 1 60); do
             if curl -fsS -o /dev/null http://127.0.0.1:8000/v1/models; then
               echo "Container ready after ${i}s"

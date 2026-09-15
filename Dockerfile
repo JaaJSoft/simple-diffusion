@@ -23,13 +23,14 @@ ARG TORCH_EXTRA=cpu
 ARG VERSION=dev
 ARG REVISION=""
 ARG CREATED=""
-LABEL org.opencontainers.image.title="images-api" \
+LABEL org.opencontainers.image.title="simple-diffusion" \
       org.opencontainers.image.description="OpenAI-compatible image generation and edit API over diffusers" \
+      org.opencontainers.image.source="https://github.com/JaaJSoft/simple-diffusion" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.created="${CREATED}" \
       org.opencontainers.image.base.name="docker.io/library/python:3.14-slim" \
-      dev.images-api.torch-extra="${TORCH_EXTRA}"
+      dev.simple-diffusion.torch-extra="${TORCH_EXTRA}"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

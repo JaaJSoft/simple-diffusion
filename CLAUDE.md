@@ -15,7 +15,7 @@ uv run --extra cpu pytest
 uv run --extra cpu pytest tests/test_api.py -k edits
 
 # Docker
-docker build --build-arg TORCH_EXTRA=cpu -t images-api .
+docker build --build-arg TORCH_EXTRA=cpu -t simple-diffusion .
 docker compose up --build
 ```
 

@@ -1,4 +1,4 @@
-# Images API
+# simple-diffusion
 
 OpenAI-compatible image generation and edit API backed by local diffusers pipelines.
 Any OpenAI client works by pointing `base_url` at this server.
@@ -41,8 +41,8 @@ TORCH_EXTRA=rocm docker compose up --build  # AMD, Linux host
 `hf-cache` volume. Uncomment the GPU block matching your card. Without compose:
 
 ```bash
-docker build --build-arg TORCH_EXTRA=cpu -t images-api .
-docker run -p 8000:8000 -v ./config.yaml:/app/config.yaml:ro -v hf-cache:/data/hf images-api
+docker build --build-arg TORCH_EXTRA=cpu -t simple-diffusion .
+docker run -p 8000:8000 -v ./config.yaml:/app/config.yaml:ro -v hf-cache:/data/hf simple-diffusion
 ```
 
 The image runs standalone on `config.example.yaml` when nothing is mounted.
