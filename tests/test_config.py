@@ -81,4 +81,4 @@ def test_placement_rejects_unusable_setups(fields):
 def test_prompt_templates_have_defaults():
     m = _model()
     assert "{prompt}" in m.mask_prompt and "{mask}" in m.mask_prompt
-    assert m.variation_prompt and m.transparent_prompt is None and m.vae_tiling is False
+    assert m.variation_prompt and m.transparent_prompt is None and m.vae_tile_size is None

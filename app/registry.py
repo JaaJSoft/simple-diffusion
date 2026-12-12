@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import threading
@@ -68,9 +69,25 @@ def default_loader(cfg: ModelConfig) -> Any:
         pipe.enable_model_cpu_offload()
     else:
         pipe.to(device)
-    if cfg.vae_tiling:
-        pipe.vae.enable_tiling()
+    if cfg.vae_tile_size:
+        enable_vae_tiling(pipe.vae, cfg.vae_tile_size)
     return pipe
+
+
+def enable_vae_tiling(vae: Any, size: int) -> None:
+    """Tiles of `size` pixels overlapping by a quarter, for VAEs that take a tile size (Qwen-Image, Wan)."""
+    params = inspect.signature(vae.enable_tiling).parameters
+    if "tile_sample_min_height" not in params:
+        log.warning("%s takes no tile size: using its default tiles", type(vae).__name__)
+        vae.enable_tiling()
+        return
+    stride = size * 3 // 4
+    vae.enable_tiling(
+        tile_sample_min_height=size,
+        tile_sample_min_width=size,
+        tile_sample_stride_height=stride,
+        tile_sample_stride_width=stride,
+    )
 
 
 def place_components(pipe: Any, placement: dict[str, MaxMemory], device: str) -> None:

@@ -40,7 +40,10 @@ class ModelConfig(BaseModel):
     # moving the whole pipeline to `device`. Layers placed on cpu stay in RAM and are copied to the first GPU
     # of their map when the component runs. Components not listed go whole on `device`.
     placement: dict[str, MaxMemory] = Field(default_factory=dict)
-    vae_tiling: bool = False  # decode large images tile by tile: much less VRAM, same output
+    # Decode images larger than this many pixels per side in overlapping tiles (a quarter of the tile):
+    # less VRAM for large outputs. Tiles leave faint seams, so keep them at least as large as the usual
+    # output size; the VAE's own defaults (256 px on Qwen-Image) visibly grid a 1024x1024 image.
+    vae_tile_size: int | None = Field(None, ge=64)
     hf_token: str | None = None  # overrides the top-level hf_token for this model
     loras: list[LoraConfig] = Field(default_factory=list)
     # Extra kwargs passed to every pipeline call (num_inference_steps, guidance_scale, ...).

@@ -82,3 +82,37 @@ def test_place_components_rejects_unknown_component():
 
     with pytest.raises(ValueError, match="unet"):
         place_components(_Pipe(), {"unet": {0: "1GiB"}}, "cuda")
+
+
+class _TileVae:
+    def __init__(self):
+        self.kwargs = None
+
+    def enable_tiling(self, tile_sample_min_height=None, tile_sample_min_width=None,
+                      tile_sample_stride_height=None, tile_sample_stride_width=None):
+        self.kwargs = dict(h=tile_sample_min_height, w=tile_sample_min_width,
+                           sh=tile_sample_stride_height, sw=tile_sample_stride_width)
+
+
+class _PlainVae:
+    def __init__(self):
+        self.enabled = False
+
+    def enable_tiling(self):
+        self.enabled = True
+
+
+def test_vae_tiling_uses_the_configured_size_with_a_quarter_overlap():
+    from app.registry import enable_vae_tiling
+
+    vae = _TileVae()
+    enable_vae_tiling(vae, 1024)
+    assert vae.kwargs == {"h": 1024, "w": 1024, "sh": 768, "sw": 768}
+
+
+def test_vae_tiling_falls_back_to_defaults_without_a_size_parameter():
+    from app.registry import enable_vae_tiling
+
+    vae = _PlainVae()
+    enable_vae_tiling(vae, 1024)
+    assert vae.enabled
