@@ -114,9 +114,11 @@ runs once per request, slow for the transformer, which runs every step.
 seams: keep them as large as memory allows (the Qwen-Image VAE's 256 px default grids a 1024x1024 image).
 
 Leave a few GiB free on each GPU for activations: an edit with reference images needs more than a plain
-generation (each reference adds tokens), and so does a large output. With the example placement on two
-16 GB cards, edits take up to 3 reference images at 1024x1024. A request that does not fit gets a 400
-`insufficient_gpu_memory` and the server keeps serving.
+generation (each reference adds tokens), and so does a large output. Pipelines with a prefix KV cache
+(Qwen-Image 2.x, `use_kv_cache`) keep the keys and values of every reference for all blocks, several GiB
+for a few references: when a call runs out of memory with it, the server runs it again without it, which
+is 2-3x slower but much lighter. A request that still does not fit gets a 400 `insufficient_gpu_memory`
+and the server keeps serving.
 
 ### Prompt templates
 

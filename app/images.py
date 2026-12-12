@@ -139,26 +139,42 @@ class ImageService:
         kwargs.update(extra)
         kwargs["prompt"] = self._background_prompt(cfg, name, req, prompt)
         kwargs["num_images_per_prompt"] = req.n
-        # A CPU generator is valid for every device and keeps seeds reproducible across machines.
-        kwargs["generator"] = torch.Generator("cpu").manual_seed(req.seed) if req.seed is not None else None
+        attempts = [kwargs]
+        # Pipelines with a prefix KV cache (Qwen-Image 2.x) keep the keys and values of every reference image
+        # for all blocks: several GiB once a few references are sent. Without it they recompute those tokens
+        # each step, slower but much lighter, so it is the fallback when the fast path runs out of memory.
+        if kwargs.get("use_kv_cache", True) and "use_kv_cache" in (_params(pipe) or {}):
+            attempts.append({**kwargs, "use_kv_cache": False})
         with self._registry.lock:
-            # Called outside the pipeline, torch would record every activation (and every weight streamed
-            # in from RAM) for a backward pass that never comes.
-            try:
-                with torch.inference_mode():
-                    return list(pipe(**kwargs).images)
-            except torch.OutOfMemoryError:
-                pass
-            # Out of the except block on purpose: the OOM's traceback holds the frames of the failed call and,
-            # through them, every activation it allocated. Raising inside the block would chain it to the
-            # ApiError and keep that memory alive, so every later request would run out of memory too.
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+            for attempt in attempts:
+                images = self._call(pipe, attempt, req.seed)
+                if images is not None:
+                    return images
         raise ApiError(
             f"The model '{name}' ran out of GPU memory: send fewer reference images or ask for a smaller size",
             code="insufficient_gpu_memory",
         )
+
+    @staticmethod
+    def _call(pipe: Any, kwargs: dict[str, Any], seed: int | None) -> list[Image.Image] | None:
+        """Run the pipeline; None when it ran out of GPU memory, with that memory released."""
+        # A CPU generator is valid for every device and keeps seeds reproducible across machines. A fresh one
+        # per attempt, so a retry starts from the same noise.
+        generator = torch.Generator("cpu").manual_seed(seed) if seed is not None else None
+        try:
+            # Called outside the pipeline, torch would record every activation (and every weight streamed
+            # in from RAM) for a backward pass that never comes.
+            with torch.inference_mode():
+                return list(pipe(**kwargs, generator=generator).images)
+        except torch.OutOfMemoryError:
+            pass
+        # Out of the except block on purpose: the OOM's traceback holds the frames of the failed call and,
+        # through them, every activation it allocated. Releasing (or raising) inside the block would keep
+        # that memory alive, so the retry and every later request would run out of memory too.
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        return None
 
     @staticmethod
     def _background_prompt(cfg: ModelConfig, name: str, req: GenerationRequest | EditRequest, prompt: str) -> str:

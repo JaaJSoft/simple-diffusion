@@ -247,3 +247,44 @@ def test_out_of_gpu_memory_is_a_400_and_the_next_request_runs(config):
     # A chained OOM would keep the failed call's frames, and their GPU tensors, alive.
     assert e.value.__context__ is None
     assert len(svc.generate(req).data) == 1
+
+
+
+class KvCachePipeline(FakeUnifiedPipeline):
+    """Has a prefix KV cache and runs out of GPU memory whenever it is on."""
+
+    def __call__(self, prompt, image=None, width=None, height=None, num_images_per_prompt=1, generator=None,
+                 num_inference_steps=40, use_kv_cache=True):
+        self.calls.append(dict(use_kv_cache=use_kv_cache, generator=generator))
+        if use_kv_cache:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        img = Image.new("RGB", (width or 64, height or 64), "red")
+        return SimpleNamespace(images=[img] * num_images_per_prompt)
+
+
+def test_out_of_memory_retries_without_the_kv_cache(config):
+    pipe = KvCachePipeline()
+    svc = ImageService(ModelRegistry(config, loader=lambda cfg: pipe, deriver=fake_deriver))
+    resp = svc.generate(GenerationRequest(model="unified", prompt="x", size="64x64", seed=3))
+    assert len(resp.data) == 1
+    first, retry = pipe.calls
+    assert first["use_kv_cache"] is True and retry["use_kv_cache"] is False
+    # Same noise on the retry: each attempt gets its own generator seeded alike.
+    assert retry["generator"] is not first["generator"]
+    assert retry["generator"].initial_seed() == first["generator"].initial_seed() == 3
+
+
+def test_no_retry_when_the_kv_cache_is_already_off(config):
+    config.models["unified"].defaults["use_kv_cache"] = 0
+    pipe = KvCachePipeline()
+    svc = ImageService(ModelRegistry(config, loader=lambda cfg: pipe, deriver=fake_deriver))
+    svc.generate(GenerationRequest(model="unified", prompt="x", size="64x64"))
+    assert len(pipe.calls) == 1
+
+
+def test_pipelines_without_kv_cache_are_not_retried(config):
+    pipe = OomOncePipeline()
+    svc = ImageService(ModelRegistry(config, loader=lambda cfg: pipe, deriver=fake_deriver))
+    with pytest.raises(ApiError):
+        svc.generate(GenerationRequest(model="unified", prompt="x", size="64x64"))
+    assert len(pipe.calls) == 1
