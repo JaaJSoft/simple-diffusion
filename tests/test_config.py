@@ -56,3 +56,29 @@ def test_missing_config_file_names_the_example(tmp_path, monkeypatch):
     monkeypatch.delenv("IMAGES_API_CONFIG", raising=False)
     with pytest.raises(FileNotFoundError, match="config.example.yaml"):
         load_config()
+
+
+def _model(**fields):
+    return AppConfig.model_validate({"default_model": "a", "models": {"a": {"model": "r", **fields}}}).models["a"]
+
+
+def test_placement_parses_gpu_indexes_and_cpu():
+    m = _model(device="cuda", placement={"transformer": {0: "9GiB", 1: "6GiB"}, "text_encoder": {1: "5GiB", "cpu": "64GiB"}})
+    assert m.placement["transformer"] == {0: "9GiB", 1: "6GiB"}
+    assert m.placement["text_encoder"] == {1: "5GiB", "cpu": "64GiB"}
+
+
+@pytest.mark.parametrize("fields", [
+    {"device": "cpu", "placement": {"transformer": {0: "1GiB"}}},
+    {"enable_cpu_offload": True, "placement": {"transformer": {0: "1GiB"}}},
+    {"placement": {"text_encoder": {"cpu": "64GiB"}}},
+])
+def test_placement_rejects_unusable_setups(fields):
+    with pytest.raises(ValidationError):
+        _model(**fields)
+
+
+def test_prompt_templates_have_defaults():
+    m = _model()
+    assert "{prompt}" in m.mask_prompt and "{mask}" in m.mask_prompt
+    assert m.variation_prompt and m.transparent_prompt is None and m.vae_tile_size is None

@@ -21,7 +21,7 @@ docker compose up --build
 
 ## What this is
 
-An OpenAI-compatible Images API (`/v1/images/generations`, `/v1/images/edits`, `/v1/models`) over local
+An OpenAI-compatible Images API (`/v1/images/generations`, `/v1/images/edits`, `/v1/images/variations`, `/v1/models`) over local
 diffusers pipelines. Models are declared in `config.yaml`, loaded lazily on first use, and kept in memory.
 One generation runs at a time (`ModelRegistry.lock`); requests queue, none is rejected.
 
@@ -31,9 +31,9 @@ One generation runs at a time (`ModelRegistry.lock`); requests queue, none is re
 |---|---|---|
 | `config` | `app/config.py` | Pydantic models for `config.yaml`, `load_config` (path from arg, env `IMAGES_API_CONFIG`, else `config.yaml`) |
 | `schemas` | `app/schemas.py` | OpenAI request / response models, `parse_size` |
-| `registry` | `app/registry.py` | `ModelRegistry`: lazy load + cache, `default_loader` (diffusers + LoRAs), `default_deriver` (img2img / inpaint via `from_pipe`), device / dtype resolution |
-| `images` | `app/images.py` | `ImageService`: request -> pipeline kwargs -> base64 PNG; mask conversion; drops `defaults` the pipeline does not accept |
-| `routes` | `app/routes.py` | FastAPI router; `edits` parses the multipart form by hand (`image` and `image[]`) |
+| `registry` | `app/registry.py` | `ModelRegistry`: lazy load + cache, `default_loader` (diffusers + LoRAs), `place_components` (multi-GPU / RAM `placement` through accelerate), `default_deriver` (img2img / inpaint via `from_pipe`), device / dtype resolution |
+| `images` | `app/images.py` | `ImageService`: request -> pipeline kwargs -> encoded image (png / jpeg / webp, background handling); classic vs unified edit paths; mask conversion and highlighting; drops `defaults` the pipeline does not accept |
+| `routes` | `app/routes.py` | FastAPI router; `edits` and `variations` parse the multipart form by hand (`image` and `image[]`) |
 | `errors` | `app/errors.py` | `ApiError` / `ModelNotFound` rendered as OpenAI error bodies |
 | `factory` | `app/factory.py` | `create_app(config, registry)` and the exception handlers; importing it reads nothing |
 | `main` | `main.py` | `app = create_app()` for uvicorn only - importing it reads `config.yaml`, so tests import `app.factory` instead |
@@ -47,6 +47,9 @@ Issue titles use the module names capitalized (`Registry: ...`, `Routes: ...`), 
 - **`device: cuda` covers ROCm** - torch's ROCm builds expose AMD GPUs as `cuda`. `auto` picks cuda when available.
 - **`defaults` are filtered** against the pipeline's `__call__` signature, so an entry such as `strength` (img2img only) is safe to declare once per model.
 - **Masks** follow OpenAI semantics (transparent = area to repaint) and are converted to diffusers' white-means-edit in `to_inpaint_mask`.
+- **Unified pipelines** are detected by an explicit `image` parameter on the text2image `__call__` (`edits_natively`): they take every uploaded image as a reference and are never derived. They have no mask input: `highlight_mask` sends the first image with the editable area tinted red as one more reference. A plain black and white mask is read as an alpha matte by Qwen-Image 2.1 and ruins the output: do not go back to it.
+- **Pipelines run under `torch.inference_mode()`** in `ImageService._run`. Diffusers' `__call__` already disables grad, but anything run outside it (e.g. `encode_prompt`) would otherwise keep every activation and every weight streamed in from RAM by `placement`, and run out of VRAM.
+- **`placement` goes through `accelerate.dispatch_model(..., force_hooks=True)`** for every torch module of the pipeline, listed or not: the hooks move inputs between GPUs, so a component that fits on one device still needs them.
 - **Tests never download**: `ModelRegistry(config, loader=..., deriver=...)` takes fakes (see `tests/conftest.py`). A real end-to-end check uses `hf-internal-testing/tiny-stable-diffusion-torch` (the `tiny` entry in `config.example.yaml`).
 - The multipart `edits` route reads `request.form()` directly because OpenAI SDKs send the file as `image` or `image[]`; do not replace it with `File(...)` parameters.
 
