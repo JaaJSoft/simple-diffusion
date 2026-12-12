@@ -82,3 +82,13 @@ def test_prompt_templates_have_defaults():
     m = _model()
     assert "{prompt}" in m.mask_prompt and "{mask}" in m.mask_prompt
     assert m.variation_prompt and m.transparent_prompt is None and m.vae_tile_size is None
+
+
+
+def test_max_loaded_models_and_transformer_file():
+    cfg = AppConfig.model_validate({"default_model": "a", "max_loaded_models": 1,
+                                    "models": {"a": {"model": "r", "transformer_file": "t.gguf"}}})
+    assert cfg.max_loaded_models == 1 and cfg.models["a"].transformer_file == "t.gguf"
+    assert AppConfig.model_validate({"default_model": "a", "models": {"a": {"model": "r"}}}).max_loaded_models is None
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"default_model": "a", "max_loaded_models": 0, "models": {"a": {"model": "r"}}})

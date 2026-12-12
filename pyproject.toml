@@ -12,6 +12,7 @@ dependencies = [
     "pillow>=13.0.0",
     "python-multipart>=0.0.32",
     "pyyaml>=6.0.3",
+    "gguf>=0.17",
 ]
 
 # Pick exactly one torch build: uv sync --extra cpu | --extra cu130 | --extra rocm

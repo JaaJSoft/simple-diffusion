@@ -120,6 +120,29 @@ for a few references: when a call runs out of memory with it, the server runs it
 is 2-3x slower but much lighter. A request that still does not fit gets a 400 `insufficient_gpu_memory`
 and the server keeps serving.
 
+### Quantized transformers and several large models
+
+`transformer_file` swaps the repo's transformer for a single file, such as a GGUF quantization, while the
+rest of the pipeline and the transformer's config still come from `model`. diffusers dequantizes GGUF
+weights layer by layer during the forward pass, on any CUDA GPU. Formats that need specific hardware
+(FP8 before Ada, NVFP4 before Blackwell) bring nothing on older cards.
+
+```yaml
+max_loaded_models: 1                     # top level: unload the least recently used model before loading another
+models:
+  qwen-image-q8:
+    model: Qwen/Qwen-Image-2.1-Turbo
+    transformer_file: https://huggingface.co/abenzerps/Qwen-Image-2.1-Turbo-Quantized/blob/main/qwen-image-2.1-turbo-Q8_0.gguf
+    device: cuda
+    dtype: bfloat16                      # compute dtype of the dequantized layers
+```
+
+On one 16 GB card, the Q8_0 transformer (7.7 GB) stays whole on the GPU: generations get faster than with a
+bf16 transformer streamed from RAM, but edits have no room left for the KV cache and run without it.
+
+Without `max_loaded_models`, every model ever requested stays in memory. Loading and unloading wait for
+the running request.
+
 ### Prompt templates
 
 - `transparent_prompt`: wraps `{prompt}` when a request asks for `background: transparent`. Without it,
