@@ -9,7 +9,7 @@ dependencies = [
     "transformers>=5.16.0",
     "accelerate",
     "peft>=0.21.0",
-    "pillow>=12.3.0",
+    "pillow>=13.0.0",
     "python-multipart>=0.0.32",
     "pyyaml>=6.0.3",
 ]
