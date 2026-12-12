@@ -138,8 +138,21 @@ models:
     dtype: bfloat16                      # compute dtype of the dequantized layers
 ```
 
-On one 16 GB card, the Q8_0 transformer (7.7 GB) stays whole on the GPU: generations get faster than with a
-bf16 transformer streamed from RAM, but edits have no room left for the KV cache and run without it.
+A placement entry can also be `offload`: the component lives in RAM, moves whole to `device` when it runs,
+and goes back to RAM when another `offload` component starts. On one 16 GB card the Q8_0 transformer (7.7 GB)
+fits, but decoding a 1024x1024 image takes the VAE another 6.3 GB on top of it; with both in `offload`, each
+one gets the GPU in turn:
+
+```yaml
+    placement:
+      transformer: offload
+      vae: offload
+      text_encoder: {0: 2500MiB, cpu: 64GiB}
+```
+
+That costs about 8 s of transfers per image (34 s per 1024x1024 generation on an RTX A4000, against 25 s
+with the transformer resident) and leaves room for the KV cache in edits (peak 8.8 GiB for a generation,
+13.7 GiB for a 2-reference edit, instead of 15.2 GiB for anything).
 
 Without `max_loaded_models`, every model ever requested stays in memory. Loading and unloading wait for
 the running request.

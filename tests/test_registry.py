@@ -247,3 +247,35 @@ def test_out_of_memory_while_loading_is_an_api_error(config):
         reg.text2image("fake")
     assert e.value.status == 503 and e.value.code == "insufficient_gpu_memory" and e.value.__context__ is None
     assert not reg.is_loaded("fake")
+
+
+def test_offloaded_components_evict_each_other_in_a_loop(monkeypatch):
+    import accelerate
+    import accelerate.hooks
+
+    from app.registry import place_components
+
+    made = []
+
+    def fake_offload(module, device, prev_module_hook=None):
+        hook = SimpleNamespace(module=module, device=device, hook=SimpleNamespace(prev_module_hook=prev_module_hook))
+        made.append(hook)
+        return module, hook
+
+    monkeypatch.setattr(accelerate, "cpu_offload_with_hook", fake_offload)
+    monkeypatch.setattr(accelerate.hooks, "add_hook_to_module", lambda module, hook: None)
+    pipe = SimpleNamespace(components={"text_encoder": torch.nn.Linear(2, 2), "transformer": torch.nn.Linear(2, 2),
+                                       "vae": torch.nn.Linear(2, 2)})
+    place_components(pipe, {"transformer": "offload", "vae": "offload"}, "cpu")
+    tr, vae = made
+    assert tr.module is pipe.components["transformer"] and vae.module is pipe.components["vae"]
+    assert vae.hook.prev_module_hook is tr and tr.hook.prev_module_hook is vae
+    assert tr.device == "cpu"
+
+
+def test_offload_placement_needs_no_gpu_index():
+    from app.config import AppConfig
+
+    cfg = AppConfig.model_validate({"default_model": "a", "models": {"a": {
+        "model": "r", "device": "cuda", "placement": {"transformer": "offload", "text_encoder": {0: "2GiB", "cpu": "8GiB"}}}}})
+    assert cfg.models["a"].placement["transformer"] == "offload"

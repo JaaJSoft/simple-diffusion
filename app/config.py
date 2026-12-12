@@ -39,7 +39,10 @@ class ModelConfig(BaseModel):
     # Spreads pipeline components (transformer, text_encoder, vae...) over several GPUs and RAM instead of
     # moving the whole pipeline to `device`. Layers placed on cpu stay in RAM and are copied to the first GPU
     # of their map when the component runs. Components not listed go whole on `device`.
-    placement: dict[str, MaxMemory] = Field(default_factory=dict)
+    # A component set to "offload" instead lives in RAM and moves whole to `device` when it runs; it goes back
+    # to RAM when another "offload" component starts. Two large components that run one after the other
+    # (transformer, then the VAE decoding) can then each have the whole GPU, at the cost of moving them.
+    placement: dict[str, MaxMemory | Literal["offload"]] = Field(default_factory=dict)
     # Decode images larger than this many pixels per side in overlapping tiles (a quarter of the tile):
     # less VRAM for large outputs. Tiles leave faint seams, so keep them at least as large as the usual
     # output size; the VAE's own defaults (256 px on Qwen-Image) visibly grid a 1024x1024 image.
@@ -74,7 +77,7 @@ class ModelConfig(BaseModel):
         if self.enable_cpu_offload:
             raise ValueError("placement and enable_cpu_offload are exclusive")
         for component, max_memory in self.placement.items():
-            if not any(d != "cpu" for d in max_memory):
+            if max_memory != "offload" and not any(d != "cpu" for d in max_memory):
                 raise ValueError(f"placement.{component} needs at least one GPU index")
         return self
 

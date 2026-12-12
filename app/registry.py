@@ -107,17 +107,29 @@ def enable_vae_tiling(vae: Any, size: int) -> None:
     )
 
 
-def place_components(pipe: Any, placement: dict[str, MaxMemory], device: str) -> None:
+def place_components(pipe: Any, placement: dict[str, MaxMemory | str], device: str) -> None:
     """Dispatch each torch module of the pipeline over the devices of its placement entry."""
-    from accelerate import dispatch_model, infer_auto_device_map
+    from accelerate import cpu_offload_with_hook, dispatch_model, infer_auto_device_map
     from accelerate.hooks import AlignDevicesHook, add_hook_to_module
 
     modules = {name: m for name, m in pipe.components.items() if isinstance(m, torch.nn.Module)}
     unknown = set(placement) - set(modules)
     if unknown:
         raise ValueError(f"placement names {sorted(unknown)}, the pipeline only has {sorted(modules)}")
+    offloaded = [name for name in modules if placement.get(name) == "offload"]
+    hooks = []
+    for name in offloaded:
+        log.info("Placing %s: RAM, moved to %s while it runs", name, device)
+        _, hook = cpu_offload_with_hook(modules[name], device, prev_module_hook=hooks[-1] if hooks else None)
+        hooks.append(hook)
+    if len(hooks) > 1:
+        # Close the loop: each offloaded component sends the previous one back to RAM when it starts, so the
+        # first one of the next request also evicts the last one of this request.
+        hooks[0].hook.prev_module_hook = hooks[-1]
     for name, module in modules.items():
         max_memory = placement.get(name)
+        if max_memory == "offload":
+            continue
         if max_memory is None:
             device_map: dict[str, Any] = {"": device}
             main = device
