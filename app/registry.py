@@ -13,7 +13,7 @@ from typing import Any, Callable, Literal
 import torch
 
 from app.config import AppConfig, MaxMemory, ModelConfig
-from app.errors import ModelNotFound
+from app.errors import ApiError, ModelNotFound
 
 log = logging.getLogger(__name__)
 
@@ -142,6 +142,27 @@ def place_components(pipe: Any, placement: dict[str, MaxMemory], device: str) ->
             dispatch_model(module, device_map, main_device=main, force_hooks=True)
 
 
+def release_weights(pipe: Any) -> None:
+    """Free the memory of a pipeline's modules even while something still references the pipeline.
+
+    Dropping the registry's reference is not enough: the request that just failed, or its caller, still holds
+    the pipeline, and loading a fresh copy next to it runs out of memory. The modules are left on the meta
+    device (no storage), so a stale reference can no longer be used by mistake either.
+    """
+    for module in getattr(pipe, "components", {}).values():
+        if not isinstance(module, torch.nn.Module):
+            continue
+        try:
+            from accelerate.hooks import remove_hook_from_module
+
+            remove_hook_from_module(module, recurse=True)
+            module.to("meta")
+        except Exception:
+            # Some quantized parameters cannot move to meta: at least get them off the GPU.
+            log.warning("Could not release %s on meta, moving it to cpu", type(module).__name__, exc_info=True)
+            module.to("cpu")
+
+
 def default_deriver(kind: Kind, pipe: Any) -> Any:
     """Derive an img2img / inpaint pipeline sharing the weights of a text2image one."""
     from diffusers import AutoPipelineForImage2Image, AutoPipelineForInpainting
@@ -202,10 +223,21 @@ class ModelRegistry:
             key = (name, "text2image")
             if key not in self._pipes:
                 self._make_room()
-                self._pipes[key] = self._loader(self._config.models[name])
+                self._pipes[key] = self._load(name)
             self._used.pop(name, None)
             self._used[name] = None
             return self._pipes[key]
+
+    def _load(self, name: str) -> Any:
+        try:
+            return self._loader(self._config.models[name])
+        except torch.OutOfMemoryError:
+            pass
+        # Outside the except block, so the traceback no longer holds the half-loaded weights.
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        raise ApiError(f"Not enough GPU memory to load the model '{name}'", status=503, code="insufficient_gpu_memory")
 
     def _make_room(self) -> None:
         limit = self._config.max_loaded_models
@@ -218,7 +250,7 @@ class ModelRegistry:
             log.info("Unloading %s", name)
             self._used.pop(name, None)
             for key in [k for k in self._pipes if k[0] == name]:
-                del self._pipes[key]
+                release_weights(self._pipes.pop(key))
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()

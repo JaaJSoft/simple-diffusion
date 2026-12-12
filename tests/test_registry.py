@@ -224,3 +224,26 @@ def test_unload_drops_derived_pipelines(config, loader):
     reg.unload("fake")
     assert not reg.is_loaded("fake") and not any(k[0] == "fake" for k in reg._pipes)
     assert reg.pipeline("fake", "inpaint").kind == "inpaint" and loader.loaded == ["fake/repo", "fake/repo"]
+
+
+def test_unload_frees_the_weights_of_a_pipeline_still_referenced(config):
+    from types import SimpleNamespace
+
+    pipe = SimpleNamespace(components={"transformer": torch.nn.Linear(2, 2), "scheduler": object()})
+    reg = ModelRegistry(config, loader=lambda cfg: pipe, deriver=fake_deriver)
+    held = reg.text2image("fake")  # e.g. the request that just ran out of memory
+    reg.unload("fake")
+    assert held.components["transformer"].weight.device.type == "meta"
+
+
+def test_out_of_memory_while_loading_is_an_api_error(config):
+    from app.errors import ApiError
+
+    def loader(cfg):
+        raise torch.OutOfMemoryError("CUDA out of memory")
+
+    reg = ModelRegistry(config, loader=loader, deriver=fake_deriver)
+    with pytest.raises(ApiError) as e:
+        reg.text2image("fake")
+    assert e.value.status == 503 and e.value.code == "insufficient_gpu_memory" and e.value.__context__ is None
+    assert not reg.is_loaded("fake")
