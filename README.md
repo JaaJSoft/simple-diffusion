@@ -117,7 +117,8 @@ Leave a few GiB free on each GPU for activations: an edit with reference images 
 generation (each reference adds tokens), and so does a large output. Pipelines with a prefix KV cache
 (Qwen-Image 2.x, `use_kv_cache`) keep the keys and values of every reference for all blocks, several GiB
 for a few references: when a call runs out of memory with it, the server runs it again without it, which
-is 2-3x slower but much lighter. A request that still does not fit gets a 400 `insufficient_gpu_memory`
+is 2-3x slower but much lighter (`kv_cache_fallback: false` turns the retry off; `defaults: {use_kv_cache: 0}`
+never uses the cache, which saves the failed first attempt when edits never fit with it). A request that still does not fit gets a 400 `insufficient_gpu_memory`
 and the server keeps serving.
 
 ### Quantized transformers and several large models

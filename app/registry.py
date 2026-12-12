@@ -210,14 +210,21 @@ class ModelRegistry:
     def _make_room(self) -> None:
         limit = self._config.max_loaded_models
         while limit is not None and len(self._used) >= limit:
-            victim = next(iter(self._used))
-            log.info("Unloading %s to make room", victim)
-            del self._used[victim]
-            for key in [k for k in self._pipes if k[0] == victim]:
+            self.unload(next(iter(self._used)))
+
+    def unload(self, name: str) -> None:
+        """Drop a model and its derived pipelines; it is loaded again on its next use."""
+        with self.lock:
+            log.info("Unloading %s", name)
+            self._used.pop(name, None)
+            for key in [k for k in self._pipes if k[0] == name]:
                 del self._pipes[key]
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
+
+    def pipeline(self, name: str, kind: str = "text2image") -> Any:
+        return self.text2image(name) if kind == "text2image" else self._derived(name, kind)
 
     def _derived(self, name: str, kind: Kind) -> Any:
         with self.lock:

@@ -216,3 +216,11 @@ def test_load_transformer_file_quantizes_gguf_only(monkeypatch):
     assert gguf_kw["config"] == "org/repo" and gguf_kw["subfolder"] == "transformer"
     assert gguf_kw["quantization_config"].compute_dtype is torch.bfloat16
     assert "quantization_config" not in st_kw
+
+
+def test_unload_drops_derived_pipelines(config, loader):
+    reg = ModelRegistry(config, loader=loader, deriver=fake_deriver)
+    reg.img2img("fake")
+    reg.unload("fake")
+    assert not reg.is_loaded("fake") and not any(k[0] == "fake" for k in reg._pipes)
+    assert reg.pipeline("fake", "inpaint").kind == "inpaint" and loader.loaded == ["fake/repo", "fake/repo"]

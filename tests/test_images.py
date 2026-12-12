@@ -288,3 +288,42 @@ def test_pipelines_without_kv_cache_are_not_retried(config):
     with pytest.raises(ApiError):
         svc.generate(GenerationRequest(model="unified", prompt="x", size="64x64"))
     assert len(pipe.calls) == 1
+
+
+def test_kv_cache_fallback_can_be_turned_off(config):
+    config.models["unified"].kv_cache_fallback = False
+    pipe = KvCachePipeline()
+    svc = ImageService(ModelRegistry(config, loader=lambda cfg: pipe, deriver=fake_deriver))
+    with pytest.raises(ApiError) as e:
+        svc.generate(GenerationRequest(model="unified", prompt="x", size="64x64"))
+    assert e.value.code == "insufficient_gpu_memory" and len(pipe.calls) == 1
+
+
+def test_use_kv_cache_default_reaches_the_pipeline(config):
+    config.models["unified"].defaults["use_kv_cache"] = 0
+    pipe = KvCachePipeline()
+    svc = ImageService(ModelRegistry(config, loader=lambda cfg: pipe, deriver=fake_deriver))
+    svc.generate(GenerationRequest(model="unified", prompt="x", size="64x64"))
+    assert pipe.calls == [{"use_kv_cache": 0, "generator": None}]
+
+
+def test_out_of_memory_reloads_the_model_before_retrying(config):
+    pipes = []
+
+    def loader(cfg):
+        pipes.append(KvCachePipeline())
+        return pipes[-1]
+
+    reg = ModelRegistry(config, loader=loader, deriver=fake_deriver)
+    ImageService(reg).generate(GenerationRequest(model="unified", prompt="x", size="64x64"))
+    first, second = pipes
+    assert [c["use_kv_cache"] for c in first.calls] == [True]
+    assert [c["use_kv_cache"] for c in second.calls] == [False]
+
+
+def test_final_out_of_memory_leaves_the_model_unloaded(config):
+    pipe = OomOncePipeline()
+    reg = ModelRegistry(config, loader=lambda cfg: pipe, deriver=fake_deriver)
+    with pytest.raises(ApiError):
+        ImageService(reg).generate(GenerationRequest(model="unified", prompt="x", size="64x64"))
+    assert not reg.is_loaded("unified")

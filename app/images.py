@@ -90,7 +90,7 @@ class ImageService:
         name = self._registry.resolve_name(req.model)
         with self._registry.lock:
             pipe = self._registry.text2image(name)
-            images = self._run(pipe, name, req, req.prompt, self._size_kwargs(req.size))
+            images = self._run(pipe, "text2image", name, req, req.prompt, self._size_kwargs(req.size))
         return self._respond(images, req)
 
     def edit(self, req: EditRequest, images: list[Image.Image], mask: Image.Image | None) -> ImagesResponse:
@@ -108,12 +108,11 @@ class ImageService:
         size = parse_size(req.size) or images[0].size
         image = images[0].convert("RGB").resize(size)
         kwargs: dict[str, Any] = {"image": image, "width": size[0], "height": size[1]}
-        if mask is None:
-            pipe = self._registry.img2img(name)
-        else:
-            pipe = self._registry.inpaint(name)
+        kind = "img2img" if mask is None else "inpaint"
+        if mask is not None:
             kwargs["mask_image"] = to_inpaint_mask(mask).resize(size)
-        return self._respond(self._run(pipe, name, req, req.prompt, kwargs), req)
+        pipe = self._registry.pipeline(name, kind)
+        return self._respond(self._run(pipe, kind, name, req, req.prompt, kwargs), req)
 
     def variation(self, req: VariationRequest, image: Image.Image) -> ImagesResponse:
         name = self._registry.resolve_name(req.model)
@@ -130,7 +129,7 @@ class ImageService:
             references.append(highlight_mask(images[0], mask))
             prompt = self._registry.config(name).mask_prompt.format(prompt=prompt, mask=len(references))
         kwargs: dict[str, Any] = {"image": references, **self._size_kwargs(req.size)}
-        return self._respond(self._run(pipe, name, req, prompt, kwargs), req)
+        return self._respond(self._run(pipe, "text2image", name, req, prompt, kwargs), req)
 
     @staticmethod
     def _size_kwargs(size: str | None) -> dict[str, int]:
@@ -138,7 +137,13 @@ class ImageService:
         return {} if parsed is None else {"width": parsed[0], "height": parsed[1]}
 
     def _run(
-        self, pipe: Any, name: str, req: GenerationRequest | EditRequest, prompt: str, extra: dict[str, Any]
+        self,
+        pipe: Any,
+        kind: str,
+        name: str,
+        req: GenerationRequest | EditRequest,
+        prompt: str,
+        extra: dict[str, Any],
     ) -> list[Image.Image]:
         cfg = self._registry.config(name)
         kwargs: dict[str, Any] = _supported_kwargs(pipe, cfg.defaults)
@@ -149,12 +154,18 @@ class ImageService:
         # Pipelines with a prefix KV cache (Qwen-Image 2.x) keep the keys and values of every reference image
         # for all blocks: several GiB once a few references are sent. Without it they recompute those tokens
         # each step, slower but much lighter, so it is the fallback when the fast path runs out of memory.
-        if kwargs.get("use_kv_cache", True) and "use_kv_cache" in (_params(pipe) or {}):
+        if cfg.kv_cache_fallback and kwargs.get("use_kv_cache", True) and "use_kv_cache" in (_params(pipe) or {}):
             attempts.append({**kwargs, "use_kv_cache": False})
-        for attempt in attempts:
+        for i, attempt in enumerate(attempts):
+            if i:
+                pipe = self._registry.pipeline(name, kind)
             images = self._call(pipe, attempt, req.seed)
             if images is not None:
                 return images
+            # A pipeline interrupted by an OOM can keep GPU memory that no collection frees: weights that
+            # offload hooks streamed in from RAM stay on the GPU when the forward pass that would send them
+            # back never ends. Unload it, so the retry and every later request start from a fresh load.
+            self._registry.unload(name)
         raise ApiError(
             f"The model '{name}' ran out of GPU memory: send fewer reference images or ask for a smaller size",
             code="insufficient_gpu_memory",

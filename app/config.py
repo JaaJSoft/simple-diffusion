@@ -60,6 +60,10 @@ class ModelConfig(BaseModel):
     variation_prompt: str = DEFAULT_VARIATION_PROMPT
     # Template around {prompt} for background=transparent; the request is rejected when it is not set.
     transparent_prompt: str | None = None
+    # Pipelines with a prefix KV cache (`use_kv_cache`, Qwen-Image 2.x): when a call runs out of GPU memory
+    # with it, run it again without (slower, much lighter) before answering insufficient_gpu_memory.
+    # To never use the cache, set `use_kv_cache: 0` in `defaults` instead.
+    kv_cache_fallback: bool = True
 
     @model_validator(mode="after")
     def _placement_is_usable(self):
