@@ -45,6 +45,10 @@ class ModelConfig(BaseModel):
     # output size; the VAE's own defaults (256 px on Qwen-Image) visibly grid a 1024x1024 image.
     vae_tile_size: int | None = Field(None, ge=64)
     hf_token: str | None = None  # overrides the top-level hf_token for this model
+    # Single-file transformer replacing the repo's: a quantized GGUF (diffusers dequantizes it on the fly) or a
+    # safetensors checkpoint, as a local path or a https://huggingface.co/<repo>/blob/main/<file> URL. The rest of
+    # the pipeline, and the transformer's config, still come from `model`.
+    transformer_file: str | None = None
     loras: list[LoraConfig] = Field(default_factory=list)
     # Extra kwargs passed to every pipeline call (num_inference_steps, guidance_scale, ...).
     defaults: dict[str, float | int] = Field(default_factory=dict)
@@ -76,6 +80,9 @@ class AppConfig(BaseModel):
     hf_token: str | None = None
     default_model: str
     models: dict[str, ModelConfig]
+    # Most models kept in memory at once; loading another unloads the least recently used first. None keeps
+    # every model loaded, which only works when they all fit together.
+    max_loaded_models: int | None = Field(None, ge=1)
 
     @model_validator(mode="after")
     def _default_exists(self):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import inspect
 import logging
 import os
@@ -48,7 +49,10 @@ def default_loader(cfg: ModelConfig) -> Any:
     device = resolve_device(cfg.device)
     dtype = resolve_dtype(cfg.dtype, device)
     log.info("Loading %s on %s (%s)", cfg.model, device, dtype)
-    pipe = AutoPipelineForText2Image.from_pretrained(cfg.model, dtype=dtype, token=token)
+    components: dict[str, Any] = {}
+    if cfg.transformer_file:
+        components["transformer"] = load_transformer_file(cfg.model, cfg.transformer_file, dtype, token)
+    pipe = AutoPipelineForText2Image.from_pretrained(cfg.model, dtype=dtype, token=token, **components)
 
     names, scales = [], []
     for i, lora in enumerate(cfg.loras):
@@ -74,6 +78,19 @@ def default_loader(cfg: ModelConfig) -> Any:
     return pipe
 
 
+def load_transformer_file(repo: str, path: str, dtype: torch.dtype, token: str | None) -> Any:
+    """The transformer of `repo`, with its weights from a single file (GGUF or safetensors)."""
+    import diffusers
+    from diffusers import DiffusionPipeline, GGUFQuantizationConfig
+
+    _, class_name = DiffusionPipeline.load_config(repo, token=token)["transformer"]
+    kwargs: dict[str, Any] = {"config": repo, "subfolder": "transformer", "dtype": dtype, "token": token}
+    if path.endswith(".gguf"):
+        kwargs["quantization_config"] = GGUFQuantizationConfig(compute_dtype=dtype)
+    log.info("Loading %s from %s", class_name, path)
+    return getattr(diffusers, class_name).from_single_file(path, **kwargs)
+
+
 def enable_vae_tiling(vae: Any, size: int) -> None:
     """Tiles of `size` pixels overlapping by a quarter, for VAEs that take a tile size (Qwen-Image, Wan)."""
     params = inspect.signature(vae.enable_tiling).parameters
@@ -93,6 +110,7 @@ def enable_vae_tiling(vae: Any, size: int) -> None:
 def place_components(pipe: Any, placement: dict[str, MaxMemory], device: str) -> None:
     """Dispatch each torch module of the pipeline over the devices of its placement entry."""
     from accelerate import dispatch_model, infer_auto_device_map
+    from accelerate.hooks import AlignDevicesHook, add_hook_to_module
 
     modules = {name: m for name, m in pipe.components.items() if isinstance(m, torch.nn.Module)}
     unknown = set(placement) - set(modules)
@@ -111,10 +129,17 @@ def place_components(pipe: Any, placement: dict[str, MaxMemory], device: str) ->
                 dtype=getattr(module, "dtype", None),
             )
             main = next(d for d in max_memory if d != "cpu")
-        log.info("Placing %s: %s", name, sorted({str(d) for d in device_map.values()}))
-        # force_hooks: a module that fits on one device still needs the hooks that move its inputs there,
-        # because the pipeline creates its tensors on whichever device it considers the execution one.
-        dispatch_model(module, device_map, main_device=main, force_hooks=True)
+        devices = set(device_map.values())
+        log.info("Placing %s: %s", name, sorted(str(d) for d in devices))
+        if len(devices) == 1:
+            # Whole on one device: a plain move plus one hook at the top that brings the inputs there, since the
+            # pipeline creates its tensors on whichever device it considers the execution one. dispatch_model
+            # would rebuild every parameter, which fails on quantized ones (GGUF).
+            target = devices.pop()
+            module.to(f"cuda:{target}" if isinstance(target, int) else target)
+            add_hook_to_module(module, AlignDevicesHook(execution_device=target, io_same_device=True))
+        else:
+            dispatch_model(module, device_map, main_device=main, force_hooks=True)
 
 
 def default_deriver(kind: Kind, pipe: Any) -> Any:
@@ -136,10 +161,12 @@ class ModelRegistry:
         self._loader = loader
         self._deriver = deriver
         self._pipes: dict[tuple[str, str], Any] = {}
-        self._load_lock = threading.Lock()
+        self._used: dict[str, None] = {}  # loaded model names, least recently used first
         self.created = int(time.time())
-        # Serialises pipeline calls: concurrent requests queue instead of competing for RAM/VRAM.
-        self.lock = threading.Lock()
+        # Serialises everything that touches the GPU: loading, unloading and pipeline calls. Concurrent requests
+        # queue instead of competing for RAM/VRAM, and a model is never unloaded while a request uses it.
+        # Reentrant: ImageService holds it around a whole request, which loads then runs.
+        self.lock = threading.RLock()
 
     def names(self) -> list[str]:
         return list(self._config.models)
@@ -171,15 +198,30 @@ class ModelRegistry:
 
     def text2image(self, name: str) -> Any:
         name = self.resolve_name(name)
-        with self._load_lock:
+        with self.lock:
             key = (name, "text2image")
             if key not in self._pipes:
+                self._make_room()
                 self._pipes[key] = self._loader(self._config.models[name])
+            self._used.pop(name, None)
+            self._used[name] = None
             return self._pipes[key]
 
+    def _make_room(self) -> None:
+        limit = self._config.max_loaded_models
+        while limit is not None and len(self._used) >= limit:
+            victim = next(iter(self._used))
+            log.info("Unloading %s to make room", victim)
+            del self._used[victim]
+            for key in [k for k in self._pipes if k[0] == victim]:
+                del self._pipes[key]
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
     def _derived(self, name: str, kind: Kind) -> Any:
-        base = self.text2image(name)
-        with self._load_lock:
+        with self.lock:
+            base = self.text2image(name)
             key = (name, kind)
             if key not in self._pipes:
                 self._pipes[key] = self._deriver(kind, base)

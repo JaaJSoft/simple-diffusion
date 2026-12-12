@@ -1,9 +1,11 @@
+from types import SimpleNamespace
+
 import pytest
 import torch
 
 from app.errors import ModelNotFound
 from app.registry import ModelRegistry, resolve_device, resolve_dtype
-from tests.conftest import fake_deriver
+from tests.conftest import FakeLoader, fake_deriver
 
 
 def test_resolve_device():
@@ -61,20 +63,26 @@ class _Pipe:
 
 def test_place_components_dispatches_every_module(monkeypatch):
     import accelerate
+    import accelerate.hooks
 
     from app.registry import place_components
 
-    dispatched = {}
-    monkeypatch.setattr(accelerate, "infer_auto_device_map", lambda module, **kw: {"": 0, "_max": kw["max_memory"]})
+    dispatched, hooked = {}, {}
+    maps = {"transformer": {"a": 1, "b": "cpu"}}
+    monkeypatch.setattr(accelerate, "infer_auto_device_map", lambda module, **kw: dispatched.setdefault("max", kw["max_memory"]) and maps["transformer"])
     monkeypatch.setattr(accelerate, "dispatch_model",
                         lambda module, device_map, **kw: dispatched.__setitem__(module, (device_map, kw)))
+    monkeypatch.setattr(accelerate.hooks, "add_hook_to_module", lambda module, hook: hooked.__setitem__(module, hook))
     pipe = _Pipe()
-    place_components(pipe, {"transformer": {"cpu": "1GiB", 1: "2GiB"}}, "cuda")
+    place_components(pipe, {"transformer": {"cpu": "1GiB", 1: "2GiB"}}, "cpu")
+    # Spread over a GPU and RAM: dispatched, with hooks forced.
     tmap, tkw = dispatched[pipe.components["transformer"]]
-    assert tmap["_max"] == {"cpu": "1GiB", 1: "2GiB"} and tkw == {"main_device": 1, "force_hooks": True}
-    vmap, vkw = dispatched[pipe.components["vae"]]
-    assert vmap == {"": "cuda"} and vkw["main_device"] == "cuda"
-    assert len(dispatched) == 2
+    assert dispatched["max"] == {"cpu": "1GiB", 1: "2GiB"}
+    assert tmap == {"a": 1, "b": "cpu"} and tkw == {"main_device": 1, "force_hooks": True}
+    # Not listed: whole on `device`, moved and given one alignment hook, never dispatched.
+    vae = pipe.components["vae"]
+    assert vae not in dispatched and hooked[vae].execution_device == "cpu" and hooked[vae].io_same_device
+    assert len(hooked) == 1
 
 
 def test_place_components_rejects_unknown_component():
@@ -116,3 +124,95 @@ def test_vae_tiling_falls_back_to_defaults_without_a_size_parameter():
     vae = _PlainVae()
     enable_vae_tiling(vae, 1024)
     assert vae.enabled
+
+
+
+def _two_models(config, limit):
+    config.max_loaded_models = limit
+    return ModelRegistry(config, loader=FakeLoader(), deriver=fake_deriver)
+
+
+def test_max_loaded_models_unloads_the_least_recently_used(config):
+    reg = _two_models(config, 2)
+    reg.text2image("fake")
+    reg.img2img("other")
+    reg.text2image("fake")  # "other" is now the least recently used
+    reg.text2image("unified")
+    assert not reg.is_loaded("other") and reg.is_loaded("fake") and reg.is_loaded("unified")
+    assert not any(k[0] == "other" for k in reg._pipes)  # derived pipelines go with their model
+
+
+def test_unloaded_model_is_loaded_again_on_demand(config):
+    reg = _two_models(config, 1)
+    first = reg.text2image("fake")
+    reg.text2image("other")
+    assert not reg.is_loaded("fake")
+    assert reg.text2image("fake") is not first and reg._loader.loaded == ["fake/repo", "other/repo", "fake/repo"]
+
+
+def test_no_limit_keeps_every_model(config, loader):
+    reg = ModelRegistry(config, loader=loader, deriver=fake_deriver)
+    for name in reg.names():
+        reg.text2image(name)
+    assert all(reg.is_loaded(n) for n in reg.names())
+
+
+def test_loading_waits_for_the_running_request(config):
+    import threading
+
+    reg = _two_models(config, 1)
+    reg.text2image("fake")
+    order = []
+    with reg.lock:  # a request is running on "fake"
+        t = threading.Thread(target=lambda: (reg.text2image("other"), order.append("loaded other")))
+        t.start()
+        t.join(0.2)
+        order.append("request done")
+    t.join(2)
+    assert order == ["request done", "loaded other"]
+
+
+def test_transformer_file_is_passed_to_the_pipeline(monkeypatch):
+    import diffusers
+
+    import app.registry as registry
+    from app.config import ModelConfig
+
+    seen = {}
+
+    class FakeAuto:
+        @staticmethod
+        def from_pretrained(repo, **kwargs):
+            seen.update(kwargs, repo=repo)
+            return SimpleNamespace(to=lambda device: None)
+
+    monkeypatch.setattr(diffusers, "AutoPipelineForText2Image", FakeAuto)
+    monkeypatch.setattr(registry, "load_transformer_file",
+                        lambda repo, path, dtype, token: ("transformer from", repo, path))
+    cfg = ModelConfig(model="org/repo", device="cpu", transformer_file="https://huggingface.co/x/y/blob/main/t.gguf")
+    registry.default_loader(cfg)
+    assert seen["repo"] == "org/repo"
+    assert seen["transformer"] == ("transformer from", "org/repo", "https://huggingface.co/x/y/blob/main/t.gguf")
+
+
+def test_load_transformer_file_quantizes_gguf_only(monkeypatch):
+    import diffusers
+
+    from app.registry import load_transformer_file
+
+    calls = []
+
+    class FakeTransformer:
+        @staticmethod
+        def from_single_file(path, **kwargs):
+            calls.append((path, kwargs))
+
+    monkeypatch.setattr(diffusers.DiffusionPipeline, "load_config",
+                        staticmethod(lambda repo, token=None: {"transformer": ["diffusers", "FakeTransformer"]}))
+    monkeypatch.setattr(diffusers, "FakeTransformer", FakeTransformer, raising=False)
+    load_transformer_file("org/repo", "t.gguf", torch.bfloat16, None)
+    load_transformer_file("org/repo", "t.safetensors", torch.bfloat16, None)
+    (gguf_path, gguf_kw), (st_path, st_kw) = calls
+    assert gguf_kw["config"] == "org/repo" and gguf_kw["subfolder"] == "transformer"
+    assert gguf_kw["quantization_config"].compute_dtype is torch.bfloat16
+    assert "quantization_config" not in st_kw

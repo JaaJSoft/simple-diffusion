@@ -88,11 +88,17 @@ class ImageService:
 
     def generate(self, req: GenerationRequest) -> ImagesResponse:
         name = self._registry.resolve_name(req.model)
-        pipe = self._registry.text2image(name)
-        images = self._run(pipe, name, req, req.prompt, self._size_kwargs(req.size))
+        with self._registry.lock:
+            pipe = self._registry.text2image(name)
+            images = self._run(pipe, name, req, req.prompt, self._size_kwargs(req.size))
         return self._respond(images, req)
 
     def edit(self, req: EditRequest, images: list[Image.Image], mask: Image.Image | None) -> ImagesResponse:
+        # The lock covers loading and running: another request may not unload this model in between.
+        with self._registry.lock:
+            return self._edit(req, images, mask)
+
+    def _edit(self, req: EditRequest, images: list[Image.Image], mask: Image.Image | None) -> ImagesResponse:
         name = self._registry.resolve_name(req.model)
         pipe = self._registry.text2image(name)
         if edits_natively(pipe):
@@ -145,11 +151,10 @@ class ImageService:
         # each step, slower but much lighter, so it is the fallback when the fast path runs out of memory.
         if kwargs.get("use_kv_cache", True) and "use_kv_cache" in (_params(pipe) or {}):
             attempts.append({**kwargs, "use_kv_cache": False})
-        with self._registry.lock:
-            for attempt in attempts:
-                images = self._call(pipe, attempt, req.seed)
-                if images is not None:
-                    return images
+        for attempt in attempts:
+            images = self._call(pipe, attempt, req.seed)
+            if images is not None:
+                return images
         raise ApiError(
             f"The model '{name}' ran out of GPU memory: send fewer reference images or ask for a smaller size",
             code="insufficient_gpu_memory",
