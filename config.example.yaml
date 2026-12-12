@@ -20,6 +20,23 @@ models:
       guidance_scale: 0.0
       strength: 0.6                   # img2img only: how much the input image may change
 
+  qwen-image:
+    # Generation and editing in one checkpoint: up to 10 reference images, masks, transparent (RGBA)
+    # output, 8 steps. Qwen Research license: non-commercial use only.
+    model: Qwen/Qwen-Image-2.1-Turbo
+    device: cuda
+    dtype: bfloat16
+    vae_tiling: true
+    # Sized for two 16 GB GPUs. The transformer (14 GB) runs every step, so it stays on GPUs; the text
+    # encoder (17.5 GB) runs once per request and streams what does not fit from RAM.
+    # One 40 GB+ GPU: remove the whole block.
+    placement:
+      transformer: {0: 9GiB, 1: 6GiB}
+      text_encoder: {1: 5GiB, cpu: 64GiB}
+      vae: {1: 2GiB}
+    # Wording the model was trained on for transparent images (background=transparent).
+    transparent_prompt: "This is an RGBA image with transparency. {prompt}. The image has alpha channel and the background is transparent."
+
   flux-dev:
     model: black-forest-labs/FLUX.1-dev
     device: cuda

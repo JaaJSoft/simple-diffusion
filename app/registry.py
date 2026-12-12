@@ -10,7 +10,7 @@ from typing import Any, Callable, Literal
 
 import torch
 
-from app.config import AppConfig, ModelConfig
+from app.config import AppConfig, MaxMemory, ModelConfig
 from app.errors import ModelNotFound
 
 log = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ def default_loader(cfg: ModelConfig) -> Any:
     device = resolve_device(cfg.device)
     dtype = resolve_dtype(cfg.dtype, device)
     log.info("Loading %s on %s (%s)", cfg.model, device, dtype)
-    pipe = AutoPipelineForText2Image.from_pretrained(cfg.model, torch_dtype=dtype, token=token)
+    pipe = AutoPipelineForText2Image.from_pretrained(cfg.model, dtype=dtype, token=token)
 
     names, scales = [], []
     for i, lora in enumerate(cfg.loras):
@@ -62,11 +62,42 @@ def default_loader(cfg: ModelConfig) -> Any:
     if names:
         pipe.set_adapters(names, adapter_weights=scales)
 
-    if cfg.enable_cpu_offload and device == "cuda":
+    if cfg.placement:
+        place_components(pipe, cfg.placement, device)
+    elif cfg.enable_cpu_offload and device == "cuda":
         pipe.enable_model_cpu_offload()
     else:
         pipe.to(device)
+    if cfg.vae_tiling:
+        pipe.vae.enable_tiling()
     return pipe
+
+
+def place_components(pipe: Any, placement: dict[str, MaxMemory], device: str) -> None:
+    """Dispatch each torch module of the pipeline over the devices of its placement entry."""
+    from accelerate import dispatch_model, infer_auto_device_map
+
+    modules = {name: m for name, m in pipe.components.items() if isinstance(m, torch.nn.Module)}
+    unknown = set(placement) - set(modules)
+    if unknown:
+        raise ValueError(f"placement names {sorted(unknown)}, the pipeline only has {sorted(modules)}")
+    for name, module in modules.items():
+        max_memory = placement.get(name)
+        if max_memory is None:
+            device_map: dict[str, Any] = {"": device}
+            main = device
+        else:
+            device_map = infer_auto_device_map(
+                module,
+                max_memory=max_memory,
+                no_split_module_classes=list(getattr(module, "_no_split_modules", None) or []),
+                dtype=getattr(module, "dtype", None),
+            )
+            main = next(d for d in max_memory if d != "cpu")
+        log.info("Placing %s: %s", name, sorted({str(d) for d in device_map.values()}))
+        # force_hooks: a module that fits on one device still needs the hooks that move its inputs there,
+        # because the pipeline creates its tensors on whichever device it considers the execution one.
+        dispatch_model(module, device_map, main_device=main, force_hooks=True)
 
 
 def default_deriver(kind: Kind, pipe: Any) -> Any:

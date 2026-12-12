@@ -7,7 +7,19 @@ Endpoints:
 
 - `GET /v1/models` and `GET /v1/models/{id}` list the configured models. Besides the OpenAI fields they report `repo`, `device`, `dtype` and `loaded` (whether the weights are in memory).
 - `POST /v1/images/generations` text to image (JSON body).
-- `POST /v1/images/edits` image to image, or inpainting when a `mask` is sent (multipart form).
+- `POST /v1/images/edits` edit one or several images, optionally with a `mask` (multipart form).
+- `POST /v1/images/variations` variations of one image (multipart form, no prompt).
+
+Two kinds of models are served:
+
+- **Classic pipelines** (Stable Diffusion, SDXL, FLUX.1...): edits run as img2img, or inpainting
+  when a mask is sent. One input image.
+- **Unified pipelines**, whose text-to-image call also takes reference images (Qwen-Image 2.x, FLUX
+  Kontext): edits pass every uploaded image as a reference (Qwen-Image 2.1 takes up to 10), keep their
+  alpha channel, and can return transparent images. They have no mask input, so a mask becomes one more
+  reference image: the first image with the area to change highlighted in red, named in the prompt.
+
+The kind is detected from the pipeline itself, nothing to configure.
 
 ## Setup
 
@@ -78,6 +90,37 @@ Device notes:
 - `dtype: auto` is float16 on GPU and float32 on CPU.
 - `defaults` accepts any keyword of the underlying pipeline, for example `strength` for img2img.
 
+### Models larger than one GPU
+
+`placement` spreads the components of a pipeline over several GPUs and RAM, with the most memory each
+may take per device. Components not listed go whole on `device`. Layers placed on `cpu` stay in RAM and
+are copied to the first GPU of their map each time the component runs: fine for a text encoder, which
+runs once per request, slow for the transformer, which runs every step.
+
+```yaml
+  qwen-image:
+    model: Qwen/Qwen-Image-2.1-Turbo
+    device: cuda
+    dtype: bfloat16
+    vae_tiling: true                     # decode tile by tile: needed for 2K images on 16 GB cards
+    placement:                           # two 16 GB GPUs for a 33 GB pipeline
+      transformer: {0: 9GiB, 1: 6GiB}
+      text_encoder: {1: 5GiB, cpu: 64GiB}
+      vae: {1: 2GiB}
+    transparent_prompt: "This is an RGBA image with transparency. {prompt}. The image has alpha channel and the background is transparent."
+```
+
+Leave a few GiB free on each GPU for activations: an edit with reference images needs more than a plain
+generation (each reference adds tokens), and so does a large output.
+
+### Prompt templates
+
+- `transparent_prompt`: wraps `{prompt}` when a request asks for `background: transparent`. Without it,
+  such requests are rejected with `unsupported_background`.
+- `mask_prompt`: wraps `{prompt}` for a masked edit on a unified pipeline; `{mask}` is the number of the
+  highlighted reference image. The default suits Qwen-Image 2.1.
+- `variation_prompt`: the prompt used by `/v1/images/variations`.
+
 ## Usage
 
 ```bash
@@ -89,6 +132,13 @@ curl http://127.0.0.1:8000/v1/images/edits \
   -F prompt="make the sky purple" \
   -F image=@input.png \
   -F mask=@mask.png            # optional; transparent pixels = area to repaint
+
+curl http://127.0.0.1:8000/v1/images/edits \
+  -F model=qwen-image \
+  -F prompt="put the dragon from image 2 on the sign of image 1" \
+  -F "image[]=@sign.png" -F "image[]=@dragon.png"
+
+curl http://127.0.0.1:8000/v1/images/variations -F model=qwen-image -F image=@input.png -F n=2
 ```
 
 With the OpenAI Python SDK:
@@ -99,9 +149,22 @@ from openai import OpenAI
 client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="unused")
 img = client.images.generate(model="sd-turbo", prompt="a cat astronaut", size="512x512")
 print(img.data[0].b64_json[:40])
+
+sticker = client.images.generate(model="qwen-image", prompt="a dragon sticker", background="transparent",
+                                 output_format="webp")
+edited = client.images.edit(model="qwen-image", image=[open("a.png", "rb"), open("b.png", "rb")],
+                            prompt="put the dragon from image 2 on the sign of image 1")
 ```
 
 Images are always returned as `b64_json` (`response_format: url` is rejected).
+Supported gpt-image fields:
+
+- `size`: `WxH` (multiples of 8) or `auto`, which lets the model pick (edits: the input's aspect ratio).
+- `background`: `auto`, `opaque` (alpha flattened onto white) or `transparent` (needs `transparent_prompt`).
+- `output_format`: `png`, `jpeg` or `webp`; `output_compression` (0-100) is the jpeg / webp quality.
+
+Responses also carry `size`, `output_format` and `background` (`transparent` when the image has
+see-through pixels). Fields such as `quality` or `moderation` are accepted and ignored.
 Extra request field: `seed` (int) for reproducible outputs.
 
 Errors follow the OpenAI shape:

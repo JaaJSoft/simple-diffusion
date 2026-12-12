@@ -15,6 +15,20 @@ class LoraConfig(BaseModel):
     scale: float = 1.0
 
 
+DEFAULT_MASK_PROMPT = (
+    "{prompt}. Image {mask} is image 1 with the area to change highlighted in red: make the change only "
+    "inside that red area and keep everything outside it identical to image 1. "
+    "The red highlight must not appear in the result."
+)
+DEFAULT_VARIATION_PROMPT = (
+    "Create a new variation of image 1: keep its subject, style and color palette, "
+    "but vary the composition, the point of view and the details."
+)
+
+# A GPU index or "cpu", mapped to the most memory a component may take there ("9GiB").
+MaxMemory = dict[int | Literal["cpu"], str]
+
+
 class ModelConfig(BaseModel):
     model: str
     # "auto" picks cuda when torch sees a GPU (ROCm builds also report "cuda"), else cpu.
@@ -22,10 +36,36 @@ class ModelConfig(BaseModel):
     # "auto" picks float16 on cuda and float32 on cpu.
     dtype: Literal["auto", "float32", "float16", "bfloat16"] = "auto"
     enable_cpu_offload: bool = False
+    # Spreads pipeline components (transformer, text_encoder, vae...) over several GPUs and RAM instead of
+    # moving the whole pipeline to `device`. Layers placed on cpu stay in RAM and are copied to the first GPU
+    # of their map when the component runs. Components not listed go whole on `device`.
+    placement: dict[str, MaxMemory] = Field(default_factory=dict)
+    vae_tiling: bool = False  # decode large images tile by tile: much less VRAM, same output
     hf_token: str | None = None  # overrides the top-level hf_token for this model
     loras: list[LoraConfig] = Field(default_factory=list)
     # Extra kwargs passed to every pipeline call (num_inference_steps, guidance_scale, ...).
     defaults: dict[str, float | int] = Field(default_factory=dict)
+    # Pipelines whose text2image call takes `image` (Qwen-Image 2.x, FLUX Kontext...) edit from reference
+    # images instead of img2img / inpaint. They have no mask input: one more reference image, numbered
+    # {mask}, shows image 1 with the editable area highlighted in red, and the prompt is rewritten with this.
+    mask_prompt: str = DEFAULT_MASK_PROMPT
+    # Prompt used by /v1/images/variations, which carries none.
+    variation_prompt: str = DEFAULT_VARIATION_PROMPT
+    # Template around {prompt} for background=transparent; the request is rejected when it is not set.
+    transparent_prompt: str | None = None
+
+    @model_validator(mode="after")
+    def _placement_is_usable(self):
+        if not self.placement:
+            return self
+        if self.device == "cpu":
+            raise ValueError("placement spreads a model over GPUs: it needs device cuda or auto")
+        if self.enable_cpu_offload:
+            raise ValueError("placement and enable_cpu_offload are exclusive")
+        for component, max_memory in self.placement.items():
+            if not any(d != "cpu" for d in max_memory):
+                raise ValueError(f"placement.{component} needs at least one GPU index")
+        return self
 
 
 class AppConfig(BaseModel):

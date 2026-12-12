@@ -31,3 +31,19 @@ Content-Type: image/png
 --WebAppBoundary--
 
 ###
+
+POST http://127.0.0.1:8000/v1/images/variations
+Content-Type: multipart/form-data; boundary=WebAppBoundary
+
+--WebAppBoundary
+Content-Disposition: form-data; name="n"
+
+2
+--WebAppBoundary
+Content-Disposition: form-data; name="image"; filename="input.png"
+Content-Type: image/png
+
+< ./input.png
+--WebAppBoundary--
+
+###
