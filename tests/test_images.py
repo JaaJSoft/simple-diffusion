@@ -244,4 +244,6 @@ def test_out_of_gpu_memory_is_a_400_and_the_next_request_runs(config):
     with pytest.raises(ApiError) as e:
         svc.generate(req)
     assert e.value.status == 400 and e.value.code == "insufficient_gpu_memory"
+    # A chained OOM would keep the failed call's frames, and their GPU tensors, alive.
+    assert e.value.__context__ is None
     assert len(svc.generate(req).data) == 1
