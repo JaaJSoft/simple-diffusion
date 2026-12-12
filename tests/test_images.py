@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from PIL import Image
 
 import pytest
+import torch
 
 from app.errors import ApiError
 from app.images import ImageService, edits_natively, highlight_mask, to_inpaint_mask
@@ -223,3 +224,24 @@ def test_alpha_noise_on_an_opaque_image_is_not_transparency(config, loader):
     loader.unified.alpha = 217  # what the Qwen-Image VAE leaves on a few pixels of an opaque photo
     resp = svc.generate(GenerationRequest(model="unified", prompt="x", size="64x64"))
     assert resp.background == "opaque" and _decode(resp.data[0].b64_json).mode == "RGB"
+
+
+
+class OomOncePipeline(FakeUnifiedPipeline):
+    """Runs out of GPU memory on its first call only."""
+
+    def __call__(self, **kwargs):
+        if not self.calls:
+            self.calls.append(kwargs)
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return super().__call__(**kwargs)
+
+
+def test_out_of_gpu_memory_is_a_400_and_the_next_request_runs(config):
+    pipe = OomOncePipeline()
+    svc = ImageService(ModelRegistry(config, loader=lambda cfg: pipe, deriver=fake_deriver))
+    req = GenerationRequest(model="unified", prompt="x", size="64x64")
+    with pytest.raises(ApiError) as e:
+        svc.generate(req)
+    assert e.value.status == 400 and e.value.code == "insufficient_gpu_memory"
+    assert len(svc.generate(req).data) == 1

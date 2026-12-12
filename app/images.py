@@ -143,8 +143,18 @@ class ImageService:
         with self._registry.lock:
             # Called outside the pipeline, torch would record every activation (and every weight streamed
             # in from RAM) for a backward pass that never comes.
-            with torch.inference_mode():
-                return list(pipe(**kwargs).images)
+            try:
+                with torch.inference_mode():
+                    return list(pipe(**kwargs).images)
+            except torch.OutOfMemoryError:
+                # Torch frees the failed call's tensors; hand the cached blocks back so the next request
+                # starts from the same memory as before.
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                raise ApiError(
+                    f"The model '{name}' ran out of GPU memory: send fewer reference images or ask for a smaller size",
+                    code="insufficient_gpu_memory",
+                )
 
     @staticmethod
     def _background_prompt(cfg: ModelConfig, name: str, req: GenerationRequest | EditRequest, prompt: str) -> str:

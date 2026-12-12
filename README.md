@@ -102,16 +102,21 @@ runs once per request, slow for the transformer, which runs every step.
     model: Qwen/Qwen-Image-2.1-Turbo
     device: cuda
     dtype: bfloat16
-    vae_tiling: true                     # decode tile by tile: needed for 2K images on 16 GB cards
+    vae_tile_size: 1024                  # decode larger images in tiles: needed for 2K on 16 GB cards
     placement:                           # two 16 GB GPUs for a 33 GB pipeline
-      transformer: {0: 9GiB, 1: 6GiB}
-      text_encoder: {1: 5GiB, cpu: 64GiB}
+      transformer: {0: 8GiB, 1: 7GiB}
+      text_encoder: {1: 3GiB, cpu: 64GiB}
       vae: {1: 2GiB}
     transparent_prompt: "This is an RGBA image with transparency. {prompt}. The image has alpha channel and the background is transparent."
 ```
 
+`vae_tile_size` decodes outputs larger than that many pixels per side in overlapping tiles. Tiles leave faint
+seams: keep them as large as memory allows (the Qwen-Image VAE's 256 px default grids a 1024x1024 image).
+
 Leave a few GiB free on each GPU for activations: an edit with reference images needs more than a plain
-generation (each reference adds tokens), and so does a large output.
+generation (each reference adds tokens), and so does a large output. With the example placement on two
+16 GB cards, edits take up to 3 reference images at 1024x1024. A request that does not fit gets a 400
+`insufficient_gpu_memory` and the server keeps serving.
 
 ### Prompt templates
 
