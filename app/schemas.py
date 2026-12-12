@@ -13,6 +13,8 @@ _SIZE_RE = re.compile(r"^(\d+)x(\d+)$")
 
 # OpenAI accepts up to 16 input images on /v1/images/edits.
 MAX_INPUT_IMAGES = 16
+# Per input image: 4096x4096. Models resize references to about 1-4 megapixels anyway.
+MAX_INPUT_PIXELS = 4096 * 4096
 
 
 def parse_size(size: str | None) -> tuple[int, int] | None:

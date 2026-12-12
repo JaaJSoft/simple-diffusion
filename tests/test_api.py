@@ -193,3 +193,22 @@ def test_variations_single_image_only_400(client):
     files = [("image[]", ("a.png", _png(), "image/png")), ("image[]", ("b.png", _png(), "image/png"))]
     r = c.post("/v1/images/variations", data={"model": "unified"}, files=files)
     assert r.status_code == 400 and r.json()["error"]["code"] == "too_many_images"
+
+
+def test_edits_oversized_image_400_before_decoding(client, monkeypatch):
+    from PIL import ImageFile
+
+    decoded = []
+    monkeypatch.setattr(ImageFile.ImageFile, "load", lambda self: decoded.append(self.size))
+    c, _ = client
+    r = c.post("/v1/images/edits", data={"prompt": "x", "model": "unified"},
+               files={"image": ("big.png", _png((4097, 4096)), "image/png")})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "image_too_large"
+    assert decoded == []
+
+
+def test_edits_oversized_mask_400(client):
+    c, _ = client
+    files = [("image", ("a.png", _png(), "image/png")), ("mask", ("m.png", _png((4097, 4096), "RGBA"), "image/png"))]
+    r = c.post("/v1/images/edits", data={"prompt": "x"}, files=files)
+    assert r.status_code == 400 and r.json()["error"]["param"] == "mask"

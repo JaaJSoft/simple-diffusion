@@ -14,6 +14,7 @@ from app.errors import ApiError
 from app.images import ImageService
 from app.schemas import (
     MAX_INPUT_IMAGES,
+    MAX_INPUT_PIXELS,
     EditRequest,
     GenerationRequest,
     ImagesResponse,
@@ -56,10 +57,19 @@ async def generations(request: Request, body: GenerationRequest):
 async def _read_image(upload: UploadFile, param: str) -> Image.Image:
     try:
         img = Image.open(io.BytesIO(await upload.read()))
-        img.load()
-        return img
     except UnidentifiedImageError:
         raise ApiError(f"{param} is not a valid image", param=param, code="invalid_image")
+    # Image.open only reads the header: check the size before decoding, since up to
+    # MAX_INPUT_IMAGES files are decoded per request.
+    w, h = img.size
+    if w * h > MAX_INPUT_PIXELS:
+        raise ApiError(
+            f"{param} is {w}x{h}; images are limited to {MAX_INPUT_PIXELS // 1_000_000} megapixels",
+            param=param,
+            code="image_too_large",
+        )
+    img.load()
+    return img
 
 
 async def _parse_form[T: BaseModel](request: Request, schema: type[T]) -> tuple[T, list[UploadFile], FormData]:
