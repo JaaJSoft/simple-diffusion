@@ -114,9 +114,48 @@ runs once per request, slow for the transformer, which runs every step.
 seams: keep them as large as memory allows (the Qwen-Image VAE's 256 px default grids a 1024x1024 image).
 
 Leave a few GiB free on each GPU for activations: an edit with reference images needs more than a plain
-generation (each reference adds tokens), and so does a large output. With the example placement on two
-16 GB cards, edits take up to 3 reference images at 1024x1024. A request that does not fit gets a 400
-`insufficient_gpu_memory` and the server keeps serving.
+generation (each reference adds tokens), and so does a large output. Pipelines with a prefix KV cache
+(Qwen-Image 2.x, `use_kv_cache`) keep the keys and values of every reference for all blocks, several GiB
+for a few references: when a call runs out of memory with it, the server runs it again without it, which
+is 2-3x slower but much lighter (`kv_cache_fallback: false` turns the retry off; `defaults: {use_kv_cache: 0}`
+never uses the cache, which saves the failed first attempt when edits never fit with it). A request that still does not fit gets a 400 `insufficient_gpu_memory`
+and the server keeps serving.
+
+### Quantized transformers and several large models
+
+`transformer_file` swaps the repo's transformer for a single file, such as a GGUF quantization, while the
+rest of the pipeline and the transformer's config still come from `model`. diffusers dequantizes GGUF
+weights layer by layer during the forward pass, on any CUDA GPU. Formats that need specific hardware
+(FP8 before Ada, NVFP4 before Blackwell) bring nothing on older cards.
+
+```yaml
+max_loaded_models: 1                     # top level: unload the least recently used model before loading another
+models:
+  qwen-image-q8:
+    model: Qwen/Qwen-Image-2.1-Turbo
+    transformer_file: https://huggingface.co/abenzerps/Qwen-Image-2.1-Turbo-Quantized/blob/main/qwen-image-2.1-turbo-Q8_0.gguf
+    device: cuda
+    dtype: bfloat16                      # compute dtype of the dequantized layers
+```
+
+A placement entry can also be `offload`: the component lives in RAM, moves whole to `device` when it runs,
+and goes back to RAM when another `offload` component starts. On one 16 GB card the Q8_0 transformer (7.7 GB)
+fits, but decoding a 1024x1024 image takes the VAE another 6.3 GB on top of it; with both in `offload`, each
+one gets the GPU in turn:
+
+```yaml
+    placement:
+      transformer: offload
+      vae: offload
+      text_encoder: {0: 2500MiB, cpu: 64GiB}
+```
+
+That costs about 8 s of transfers per image (34 s per 1024x1024 generation on an RTX A4000, against 25 s
+with the transformer resident) and leaves room for the KV cache in edits (peak 8.8 GiB for a generation,
+13.7 GiB for a 2-reference edit, instead of 15.2 GiB for anything).
+
+Without `max_loaded_models`, every model ever requested stays in memory. Loading and unloading wait for
+the running request.
 
 ### Prompt templates
 

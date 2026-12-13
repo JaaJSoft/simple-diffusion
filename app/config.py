@@ -39,12 +39,19 @@ class ModelConfig(BaseModel):
     # Spreads pipeline components (transformer, text_encoder, vae...) over several GPUs and RAM instead of
     # moving the whole pipeline to `device`. Layers placed on cpu stay in RAM and are copied to the first GPU
     # of their map when the component runs. Components not listed go whole on `device`.
-    placement: dict[str, MaxMemory] = Field(default_factory=dict)
+    # A component set to "offload" instead lives in RAM and moves whole to `device` when it runs; it goes back
+    # to RAM when another "offload" component starts. Two large components that run one after the other
+    # (transformer, then the VAE decoding) can then each have the whole GPU, at the cost of moving them.
+    placement: dict[str, MaxMemory | Literal["offload"]] = Field(default_factory=dict)
     # Decode images larger than this many pixels per side in overlapping tiles (a quarter of the tile):
     # less VRAM for large outputs. Tiles leave faint seams, so keep them at least as large as the usual
     # output size; the VAE's own defaults (256 px on Qwen-Image) visibly grid a 1024x1024 image.
     vae_tile_size: int | None = Field(None, ge=64)
     hf_token: str | None = None  # overrides the top-level hf_token for this model
+    # Single-file transformer replacing the repo's: a quantized GGUF (diffusers dequantizes it on the fly) or a
+    # safetensors checkpoint, as a local path or a https://huggingface.co/<repo>/blob/main/<file> URL. The rest of
+    # the pipeline, and the transformer's config, still come from `model`.
+    transformer_file: str | None = None
     loras: list[LoraConfig] = Field(default_factory=list)
     # Extra kwargs passed to every pipeline call (num_inference_steps, guidance_scale, ...).
     defaults: dict[str, float | int] = Field(default_factory=dict)
@@ -56,6 +63,10 @@ class ModelConfig(BaseModel):
     variation_prompt: str = DEFAULT_VARIATION_PROMPT
     # Template around {prompt} for background=transparent; the request is rejected when it is not set.
     transparent_prompt: str | None = None
+    # Pipelines with a prefix KV cache (`use_kv_cache`, Qwen-Image 2.x): when a call runs out of GPU memory
+    # with it, run it again without (slower, much lighter) before answering insufficient_gpu_memory.
+    # To never use the cache, set `use_kv_cache: 0` in `defaults` instead.
+    kv_cache_fallback: bool = True
 
     @model_validator(mode="after")
     def _placement_is_usable(self):
@@ -66,7 +77,7 @@ class ModelConfig(BaseModel):
         if self.enable_cpu_offload:
             raise ValueError("placement and enable_cpu_offload are exclusive")
         for component, max_memory in self.placement.items():
-            if not any(d != "cpu" for d in max_memory):
+            if max_memory != "offload" and not any(d != "cpu" for d in max_memory):
                 raise ValueError(f"placement.{component} needs at least one GPU index")
         return self
 
@@ -76,6 +87,9 @@ class AppConfig(BaseModel):
     hf_token: str | None = None
     default_model: str
     models: dict[str, ModelConfig]
+    # Most models kept in memory at once; loading another unloads the least recently used first. None keeps
+    # every model loaded, which only works when they all fit together.
+    max_loaded_models: int | None = Field(None, ge=1)
 
     @model_validator(mode="after")
     def _default_exists(self):

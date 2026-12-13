@@ -88,11 +88,17 @@ class ImageService:
 
     def generate(self, req: GenerationRequest) -> ImagesResponse:
         name = self._registry.resolve_name(req.model)
-        pipe = self._registry.text2image(name)
-        images = self._run(pipe, name, req, req.prompt, self._size_kwargs(req.size))
+        with self._registry.lock:
+            pipe = self._registry.text2image(name)
+            images = self._run(pipe, "text2image", name, req, req.prompt, self._size_kwargs(req.size))
         return self._respond(images, req)
 
     def edit(self, req: EditRequest, images: list[Image.Image], mask: Image.Image | None) -> ImagesResponse:
+        # The lock covers loading and running: another request may not unload this model in between.
+        with self._registry.lock:
+            return self._edit(req, images, mask)
+
+    def _edit(self, req: EditRequest, images: list[Image.Image], mask: Image.Image | None) -> ImagesResponse:
         name = self._registry.resolve_name(req.model)
         pipe = self._registry.text2image(name)
         if edits_natively(pipe):
@@ -102,12 +108,11 @@ class ImageService:
         size = parse_size(req.size) or images[0].size
         image = images[0].convert("RGB").resize(size)
         kwargs: dict[str, Any] = {"image": image, "width": size[0], "height": size[1]}
-        if mask is None:
-            pipe = self._registry.img2img(name)
-        else:
-            pipe = self._registry.inpaint(name)
+        kind = "img2img" if mask is None else "inpaint"
+        if mask is not None:
             kwargs["mask_image"] = to_inpaint_mask(mask).resize(size)
-        return self._respond(self._run(pipe, name, req, req.prompt, kwargs), req)
+        pipe = self._registry.pipeline(name, kind)
+        return self._respond(self._run(pipe, kind, name, req, req.prompt, kwargs), req)
 
     def variation(self, req: VariationRequest, image: Image.Image) -> ImagesResponse:
         name = self._registry.resolve_name(req.model)
@@ -124,7 +129,7 @@ class ImageService:
             references.append(highlight_mask(images[0], mask))
             prompt = self._registry.config(name).mask_prompt.format(prompt=prompt, mask=len(references))
         kwargs: dict[str, Any] = {"image": references, **self._size_kwargs(req.size)}
-        return self._respond(self._run(pipe, name, req, prompt, kwargs), req)
+        return self._respond(self._run(pipe, "text2image", name, req, prompt, kwargs), req)
 
     @staticmethod
     def _size_kwargs(size: str | None) -> dict[str, int]:
@@ -132,33 +137,60 @@ class ImageService:
         return {} if parsed is None else {"width": parsed[0], "height": parsed[1]}
 
     def _run(
-        self, pipe: Any, name: str, req: GenerationRequest | EditRequest, prompt: str, extra: dict[str, Any]
+        self,
+        pipe: Any,
+        kind: str,
+        name: str,
+        req: GenerationRequest | EditRequest,
+        prompt: str,
+        extra: dict[str, Any],
     ) -> list[Image.Image]:
         cfg = self._registry.config(name)
         kwargs: dict[str, Any] = _supported_kwargs(pipe, cfg.defaults)
         kwargs.update(extra)
         kwargs["prompt"] = self._background_prompt(cfg, name, req, prompt)
         kwargs["num_images_per_prompt"] = req.n
-        # A CPU generator is valid for every device and keeps seeds reproducible across machines.
-        kwargs["generator"] = torch.Generator("cpu").manual_seed(req.seed) if req.seed is not None else None
-        with self._registry.lock:
-            # Called outside the pipeline, torch would record every activation (and every weight streamed
-            # in from RAM) for a backward pass that never comes.
-            try:
-                with torch.inference_mode():
-                    return list(pipe(**kwargs).images)
-            except torch.OutOfMemoryError:
-                pass
-            # Out of the except block on purpose: the OOM's traceback holds the frames of the failed call and,
-            # through them, every activation it allocated. Raising inside the block would chain it to the
-            # ApiError and keep that memory alive, so every later request would run out of memory too.
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+        attempts = [kwargs]
+        # Pipelines with a prefix KV cache (Qwen-Image 2.x) keep the keys and values of every reference image
+        # for all blocks: several GiB once a few references are sent. Without it they recompute those tokens
+        # each step, slower but much lighter, so it is the fallback when the fast path runs out of memory.
+        if cfg.kv_cache_fallback and kwargs.get("use_kv_cache", True) and "use_kv_cache" in (_params(pipe) or {}):
+            attempts.append({**kwargs, "use_kv_cache": False})
+        for i, attempt in enumerate(attempts):
+            if i:
+                pipe = self._registry.pipeline(name, kind)
+            images = self._call(pipe, attempt, req.seed)
+            if images is not None:
+                return images
+            # A pipeline interrupted by an OOM can keep GPU memory that no collection frees: weights that
+            # offload hooks streamed in from RAM stay on the GPU when the forward pass that would send them
+            # back never ends. Unload it, so the retry and every later request start from a fresh load.
+            self._registry.unload(name)
         raise ApiError(
             f"The model '{name}' ran out of GPU memory: send fewer reference images or ask for a smaller size",
             code="insufficient_gpu_memory",
         )
+
+    @staticmethod
+    def _call(pipe: Any, kwargs: dict[str, Any], seed: int | None) -> list[Image.Image] | None:
+        """Run the pipeline; None when it ran out of GPU memory, with that memory released."""
+        # A CPU generator is valid for every device and keeps seeds reproducible across machines. A fresh one
+        # per attempt, so a retry starts from the same noise.
+        generator = torch.Generator("cpu").manual_seed(seed) if seed is not None else None
+        try:
+            # Called outside the pipeline, torch would record every activation (and every weight streamed
+            # in from RAM) for a backward pass that never comes.
+            with torch.inference_mode():
+                return list(pipe(**kwargs, generator=generator).images)
+        except torch.OutOfMemoryError:
+            pass
+        # Out of the except block on purpose: the OOM's traceback holds the frames of the failed call and,
+        # through them, every activation it allocated. Releasing (or raising) inside the block would keep
+        # that memory alive, so the retry and every later request would run out of memory too.
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        return None
 
     @staticmethod
     def _background_prompt(cfg: ModelConfig, name: str, req: GenerationRequest | EditRequest, prompt: str) -> str:
